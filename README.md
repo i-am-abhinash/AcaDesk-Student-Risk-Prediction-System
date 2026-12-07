@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🎓 AcaDesk
+# AcaDesk
 
 ### Student Risk Prediction & Academic Analytics System
 
@@ -8,16 +8,31 @@
 
 <br>
 
-![Python](https://img.shields.io/badge/Python-3.x-blue?style=flat-square\&logo=python)
+![Python](https://img.shields.io/badge/Python-3.x-blue?style=flat-square&logo=python)
 ![Scikit-learn](https://img.shields.io/badge/ML-Scikit--learn-orange?style=flat-square)
-![MySQL](https://img.shields.io/badge/Database-MySQL-4479A1?style=flat-square\&logo=mysql)
+![MySQL](https://img.shields.io/badge/Database-MySQL-4479A1?style=flat-square&logo=mysql)
 ![CustomTkinter](https://img.shields.io/badge/UI-CustomTkinter-2E8B57?style=flat-square)
 
 </div>
 
 ---
 
-## 📌 Overview
+## Contents
+
+- [Overview](#overview)
+- [Problem](#problem)
+- [Solution](#solution)
+- [Key Features](#key-features)
+- [Machine Learning](#machine-learning)
+- [Architecture](#architecture)
+- [Technology Stack](#technology-stack)
+- [Project Structure](#project-structure)
+- [Getting Started](#getting-started)
+- [Security](#security)
+- [Future Improvements](#future-improvements)
+- [Author](#author)
+
+## Overview
 
 **AcaDesk** is a desktop-based academic analytics and prediction system designed to help educational institutions identify students who may be at academic risk.
 
@@ -27,7 +42,7 @@ Beyond prediction, AcaDesk provides institutional analytics and an intervention 
 
 ---
 
-## 🎯 Problem
+## Problem
 
 Educational institutions often have large amounts of student data but lack an effective way to turn that data into **early warnings**.
 
@@ -39,7 +54,7 @@ AcaDesk approaches this as a predictive analytics problem:
 
 ---
 
-## 💡 Solution
+## Solution
 
 AcaDesk connects academic data to a centralized desktop application that provides:
 
@@ -53,16 +68,16 @@ AcaDesk connects academic data to a centralized desktop application that provide
 
 ---
 
-## ✨ Key Features
+## Key Features
 
-### 🔌 ERP & Database Integration
+### ERP & Database Integration
 
 * Connects with existing **MySQL / MariaDB** academic databases.
 * Provides an ERP setup workflow.
 * Automatically detects relevant database schemas.
 * Maps student, academic, and department information to the application's internal data model.
 
-### 🧠 Machine Learning Risk Prediction
+### Machine Learning Risk Prediction
 
 The prediction system uses academic indicators such as:
 
@@ -79,7 +94,7 @@ Students are classified into:
 
 The system also provides prediction confidence information.
 
-### 📊 Institutional Analytics
+### Institutional Analytics
 
 Provides analytical views across the institution, including:
 
@@ -89,13 +104,13 @@ Provides analytical views across the institution, including:
 * Student-level analysis
 * Interactive charts and visualizations
 
-### 🚨 Early Warning System
+### Early Warning System
 
 The application can scan student data and identify students requiring attention.
 
 This allows academic staff to focus their intervention efforts on students with higher predicted risk.
 
-### 🤝 Intervention Tracking
+### Intervention Tracking
 
 Faculty and academic administrators can record and manage:
 
@@ -104,13 +119,13 @@ Faculty and academic administrators can record and manage:
 * Follow-up activities
 * Intervention history
 
-### 🎨 Desktop Interface
+### Desktop Interface
 
 AcaDesk includes a custom dark-mode desktop interface built with **CustomTkinter**, with interactive layouts and integrated visualizations.
 
 ---
 
-## 🧠 Machine Learning
+## Machine Learning
 
 The project uses **Scikit-learn** along with Pandas and NumPy for its predictive analytics pipeline.
 
@@ -142,7 +157,7 @@ Early Intervention
 
 ---
 
-## 🏗️ Architecture
+## Architecture
 
 ```text
 ┌─────────────────────────────┐
@@ -183,7 +198,7 @@ Early Intervention
 
 ---
 
-## 🛠️ Technology Stack
+## Technology Stack
 
 | Area                 | Technologies           |
 | -------------------- | ---------------------- |
@@ -198,7 +213,7 @@ Early Intervention
 
 ---
 
-## 📂 Project Structure
+## Project Structure
 
 ```text
 AcaDesk/
@@ -220,7 +235,7 @@ AcaDesk/
 
 ---
 
-## ⚙️ Getting Started
+## Getting Started
 
 ### 1. Clone the repository
 
@@ -269,7 +284,7 @@ python main.py
 
 ---
 
-## 🔐 Security
+## Security
 
 If connecting AcaDesk to a real institutional database:
 
@@ -280,7 +295,7 @@ If connecting AcaDesk to a real institutional database:
 
 ---
 
-## 🔮 Future Improvements
+## Future Improvements
 
 Potential directions for further development include:
 
@@ -295,7 +310,7 @@ Potential directions for further development include:
 
 ---
 
-## 👨‍💻 Author
+## Author
 
 ### Gowri Abhinash
 
