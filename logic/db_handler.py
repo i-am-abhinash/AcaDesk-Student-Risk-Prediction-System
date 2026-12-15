@@ -153,6 +153,8 @@ class DBHandler:
             "mid_exam_score": "col_mid_exam", "assignment_marks": "col_assign_marks",
             "consecutive_absences": "col_cons_abs", "leave_frequency": "col_leave_freq",
         }
+        if not training:
+            academic.update(term_units_enrolled="col_term_units_enrolled",term_units_passed="col_term_units_passed",term_finalized="col_term_finalized")
         fields = [] if training else [( "s", key, output) for output,key in student.items()]
         fields += [("a",key,output) for output,key in academic.items()]
         from logic.schema_detector import quote_identifier
@@ -178,7 +180,7 @@ class DBHandler:
             row["registration_no"] = row["display_reg_no"] = row["id"]
             row["syear"] = row["year"] = str(row["year"])
             row["branch"] = str(row["branch"])
-            for k in ("avg_attendance","avg_marks","cgpa","tenth","inter","diploma","lab_performance","mid_exam_score","assignment_marks"):
+            for k in ("avg_attendance","avg_marks","cgpa","tenth","inter","diploma","lab_performance","mid_exam_score","assignment_marks","term_units_enrolled","term_units_passed"):
                 if row.get(k) is not None:
                     row[k] = float(row[k])
             for k in ("backlogs","consecutive_absences","leave_frequency"):

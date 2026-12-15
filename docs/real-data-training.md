@@ -21,3 +21,7 @@ No actual college data is available in the repository. No college accuracy has b
 GitHub Actions run 49612698202 trained on the public UCI 697 dataset: 4,424 real higher-education students (Realinho et al., 2021, DOI 10.24432/C5MC89, CC BY 4.0). Using first-semester academic features, validation selected balanced Random Forest. On 885 independent random held-out students: accuracy 66.67%, balanced accuracy 62.77%, macro F1 62.15%, dropout recall 59.86%, majority baseline accuracy 49.94%. The target was Dropout/Enrolled/Graduate, not next-semester failures. Dates are unavailable for chronological evaluation. No public benchmark model was installed. Results: https://github.com/i-am-abhinash/AcaDesk-Student-Risk-Prediction-System/actions/runs/49612698202.
 
 The legacy scanner now requires an administrator and accepted institution models, reports aggregate review counts and does not send automated parent email. Manual review and notifications are separate. Models are local to the OS user/device; distribute validated artifacts only through an approved institutional process, never public GitHub.
+
+## Updated goal
+
+The institution-local training path is optional. See [portable-training.md](portable-training.md) for the general-purpose public-data path; do not confuse its different outcome with the historical failed-subject task.

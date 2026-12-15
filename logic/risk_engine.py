@@ -173,7 +173,9 @@ class AdvancedRiskPredictor:
     def _version(self):
         from logic.model_registry import manifest
         directory=getattr(self.cache,"model_dir",None)
-        return ["actual-outcome-v1"]+[(manifest(directory,c) or {}).get("sha256") for c in ("first_year","standard")]
+        from logic.portable_model import load_release
+        portable=load_release()
+        return ["actual-outcome-v2",portable[1] if portable else None]+[(manifest(directory,c) or {}).get("sha256") for c in ("first_year","standard")]
 
     def analyze(self, student_row: dict[str, Any], year: Any = None) -> dict[str, Any]:
         if self.cache is None:
@@ -190,6 +192,8 @@ class AdvancedRiskPredictor:
         aliases={"avg_attendance":"attendance_pct","avg_marks":"internal_marks","backlogs":"backlog_count","lab_performance":"lab_marks",
                  "tenth":"tenth_percentage","inter":"inter_percentage"}
         model_row={k:student_row.get(k) if student_row.get(k) is not None else features.get(aliases.get(k,k)) for k in FEATURES}
+        from logic.portable_model import load_release,predict
+        portable=predict(student_row,load_release())
         approved=self._approved("first_year" if first else "standard")
         # Missing all core evidence is not a reliable prediction; flag for human review.
         if model_row["avg_attendance"] is None and model_row["avg_marks"] is None:
@@ -205,6 +209,13 @@ class AdvancedRiskPredictor:
             confidence=f"{confidence_score}% model estimate (not calibrated)"
             explanation=f"Forecast of next-semester failed subjects: {level}. Class probabilities are model estimates, not guaranteed outcomes."
             source="historical_outcome_model"
+            drivers={};protective={}
+        elif portable:
+            score,level=portable["score"],portable["level"]
+            confidence=portable["confidence"]
+            confidence_score=None
+            explanation=portable["explanation"]
+            source=portable["source"]
             drivers={};protective={}
         else:
             # Explicitly label an untrained advisory heuristic. No invented model accuracy.

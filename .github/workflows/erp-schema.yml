@@ -12,6 +12,8 @@ on:
       - 'logic/risk_engine.py'
       - 'logic/predictor.py'
       - 'logic/real_training.py'
+      - 'logic/portable_model.py'
+      - 'scripts/train_portable_model.py'
       - 'logic/model_registry.py'
       - 'logic/erp_training.py'
       - 'scripts/train_real_models.py'

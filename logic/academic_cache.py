@@ -15,7 +15,7 @@ YEAR_NAMES = {"first year":"1","second year":"2","third year":"3","fourth year":
               "1st year":"1","2nd year":"2","3rd year":"3","4th year":"4"}
 FEATURES = ("avg_attendance","avg_marks","cgpa","backlogs","tenth","inter","diploma",
             "lab_performance","mid_exam_score","assignment_marks","consecutive_absences","leave_frequency")
-STUDENT_FIELDS = ("id","name","year","branch","email","parent_email","parent_phone")+FEATURES
+STUDENT_FIELDS = ("id","name","year","branch","email","parent_email","parent_phone","term_units_enrolled","term_units_passed","term_finalized")+FEATURES
 
 def year_key(value):
     text = str(value).strip().lower()

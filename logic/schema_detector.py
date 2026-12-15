@@ -38,6 +38,9 @@ FIELDS = {
         "col_assign": ("col_assign_marks", NUMERIC, "assignment_marks assignment_score assignment_percentage assignments"),
         "col_cons_abs": ("col_cons_abs", NUMERIC, "consecutive_absences continuous_absences continuous_absent absence_streak"),
         "col_leave": ("col_leave_freq", NUMERIC, "leave_frequency leave_count leaves_taken leaves"),
+        "col_term_enrolled": ("col_term_units_enrolled", NUMERIC, "semester_units_enrolled term_units_enrolled semester_subjects_enrolled semester_credits_enrolled"),
+        "col_term_passed": ("col_term_units_passed", NUMERIC, "semester_units_passed term_units_passed semester_subjects_passed semester_credits_passed"),
+        "col_term_finalized": ("col_term_finalized", NUMERIC | TEXT, "semester_finalized term_finalized results_finalized"),
     },
     "tbl_branch": {
         "join_branch": ("col_branch_pk", KEY, "department_id dept_id branch_id programme_id program_id department_code branch_code id"),
