@@ -123,6 +123,10 @@ class DBHandler:
         from logic.schema_detector import quote_identifier
         return f"{alias}.{quote_identifier(self.mapping[key])}"
 
+    def _field_expression(self, alias, key):
+        from logic.schema_sources import expression
+        return expression(self.mapping, key, alias)
+
     def _projection(self, training=False):
         # Only allowlisted fields, never SELECT * or arbitrary ERP columns.
         student = {
@@ -139,7 +143,7 @@ class DBHandler:
         fields = [] if training else [( "s", key, output) for output,key in student.items()]
         fields += [("a",key,output) for output,key in academic.items()]
         from logic.schema_detector import quote_identifier
-        return ", ".join(f"{self._column(alias,key)} AS {quote_identifier(output)}" if self.mapping.get(key) else f"NULL AS {quote_identifier(output)}" for alias,key,output in fields)
+        return ", ".join(f"{self._field_expression(alias,key)} AS {quote_identifier(output)}" for alias,key,output in fields)
 
     def _latest_join(self):
         s, a = self._table("tbl_student"), self._table("tbl_academic")
@@ -193,7 +197,7 @@ class DBHandler:
                 variants = (str(year),str(i),("First Year","Second Year","Third Year","Fourth Year")[i-1],("1st Year","2nd Year","3rd Year","4th Year")[i-1])
             else:
                 variants = (str(year),)*4
-            sql = f"SELECT {self._projection()} {self._latest_join()} WHERE {self._column('s','col_branch_join')} = %s AND CAST({self._column('s','col_year')} AS CHAR) IN (%s,%s,%s,%s)"
+            sql = f"SELECT {self._projection()} {self._latest_join()} WHERE {self._column('s','col_branch_join')} = %s AND CAST({self._field_expression('s','col_year')} AS CHAR) IN (%s,%s,%s,%s)"
             return self._format_students(self._read(sql,(branch_id,*variants)))
         except Exception as exc:
             self.last_error = str(exc)
@@ -226,7 +230,7 @@ class DBHandler:
             if not self.mapping.get("col_semester"):
                 return []
             keys = {"semester":"col_semester","cgpa":"col_cgpa","attendance":"col_att","backlogs":"col_backlogs"}
-            fields = ", ".join(f"{self._column('a',key)} AS {name}" if self.mapping.get(key) else f"NULL AS {name}" for name,key in keys.items())
+            fields = ", ".join(f"{self._field_expression('a',key)} AS {name}" for name,key in keys.items())
             sql = f"SELECT {fields} FROM {self._table('tbl_academic')} a JOIN {self._table('tbl_student')} s ON {self._column('a','col_student_join')} = {self._column('s','col_student_pk')} WHERE {self._column('s','col_id')} = %s ORDER BY {self._column('a','col_semester')}"
             rows = self._read(sql,(student_id,))
             return [dict(semester=int(row["semester"]), cgpa=float(row["cgpa"]), attendance=float(row["attendance"]), backlogs=int(row["backlogs"])) for row in rows if all(row.get(k) is not None for k in keys)]

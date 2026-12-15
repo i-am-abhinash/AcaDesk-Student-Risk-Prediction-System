@@ -3,6 +3,7 @@ import threading
 from ui.dashboard import ModernMessagebox, COLORS
 from logic.schema_detector import SchemaDetector, FIELDS, REQUIRED, flatten_mapping
 from logic.db_handler import DBHandler
+from logic.schema_sources import SUPPORTED, auto_plan, choices, describe, dump_plan
 from logic.central_auth import CentralAuth
 
 class ERPWizard(ctk.CTkFrame):
@@ -190,13 +191,54 @@ class ERPWizard(ctk.CTkFrame):
         create_group("tbl_student", "Student Data", COLORS["accent"])
         create_group("tbl_academic", "Academic Data", "#FF9100")
         create_group("tbl_branch", "Department Data", "#E040FB")
+        self.related_frame = ctk.CTkFrame(self.mapping_frame, fg_color=COLORS["card"])
+        self.related_frame.pack(fill="x", padx=5, pady=10)
+        self.refresh_related_sources()
 
-    def validate_and_save(self):
+    def current_direct_mapping(self):
         mapping = {}
         for role, fields in self.field_vars.items():
             mapping[role] = fields["_table"].get()
             for key, spec in FIELDS[role].items():
                 mapping[spec[0]] = fields[key].get()
+        return mapping
+
+    def refresh_related_sources(self):
+        for widget in self.related_frame.winfo_children():
+            widget.destroy()
+        mapping = self.current_direct_mapping()
+        self.reviewed_direct_mapping = mapping.copy()
+        suggestions = auto_plan(self.detector,mapping)
+        self.related_vars = {}
+        ctk.CTkLabel(self.related_frame,text="Related-table fields (review detected sources)",font=("Arial",16,"bold")).pack(pady=8)
+        ctk.CTkLabel(self.related_frame,text="Only declared foreign-key paths are suggested. Select blank to exclude a field. Ambiguous rows return missing data.",wraplength=620).pack(pady=5)
+        for key in sorted(SUPPORTED):
+            if mapping.get(key) and key!="col_year":
+                continue
+            options = {}
+            for _,plan in choices(self.detector,mapping,key):
+                label = describe(plan)
+                # Include join keys so two distinct routes remain distinguishable.
+                label += " ["+"; ".join(edge[1]+"="+edge[2] for edge in plan["path"])+"]"
+                options[label]=plan
+            if not options:
+                continue
+            selected = next((label for label,plan in options.items() if plan==suggestions.get(key)),"")
+            row = ctk.CTkFrame(self.related_frame,fg_color="transparent")
+            row.pack(fill="x",padx=10,pady=4)
+            ctk.CTkLabel(row,text=key[4:].replace("_"," ").title(),width=130,anchor="w").pack(side="left")
+            var = ctk.StringVar(value=selected)
+            ctk.CTkComboBox(row,values=[""]+list(options),variable=var,state="readonly",width=420).pack(side="left",fill="x",expand=True)
+            self.related_vars[key]=(var,options)
+        ctk.CTkButton(self.related_frame,text="Refresh related-table suggestions",command=self.refresh_related_sources).pack(pady=8)
+
+    def validate_and_save(self):
+        mapping = self.current_direct_mapping()
+        if mapping != self.reviewed_direct_mapping:
+            self.refresh_related_sources()
+            self.on_validation_fail("Direct mappings changed. Review refreshed related-table suggestions and validate again.")
+            return
+        mapping["col_source_plan"] = dump_plan({key:options[var.get()] for key,(var,options) in self.related_vars.items() if var.get() in options})
         problems = self.detector.validate_mapping(mapping)
         if problems:
             self.on_validation_fail("\n".join(problems))

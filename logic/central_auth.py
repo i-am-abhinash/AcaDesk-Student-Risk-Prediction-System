@@ -389,7 +389,8 @@ class CentralAuth:
                 cursor.execute("SHOW COLUMNS FROM erp_configs")
                 existing = {row[0] for row in cursor.fetchall()}
                 for k in sorted(MAPPING_KEYS - existing):
-                    cursor.execute(f"ALTER TABLE erp_configs ADD COLUMN {quote_identifier(k)} VARCHAR(100)")
+                    sql_type = "LONGTEXT" if k == "col_source_plan" else "VARCHAR(100)"
+                    cursor.execute(f"ALTER TABLE erp_configs ADD COLUMN {quote_identifier(k)} {sql_type}")
 
             sql = """
             INSERT INTO erp_configs (

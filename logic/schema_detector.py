@@ -51,10 +51,10 @@ REQUIRED = {
 }
 MAPPING_KEYS = frozenset(FIELDS) | frozenset(
     spec[0] for group in FIELDS.values() for spec in group.values()
-)
+) | {"col_source_plan"}
 TABLE_ALIASES = {
     "tbl_student": "student students tbl_student student_master student_details student_info learners pupils",
-    "tbl_academic": "academic academics academic_records student_academics student_results academic_performance results performance marks",
+    "tbl_academic": "academic academics academic_records student_academics student_results academic_performance results performance marks semester_records semester_enrollment enrollments",
     "tbl_branch": "branch branches tbl_branch department departments dept programme programmes programs",
 }
 
@@ -73,6 +73,9 @@ def flatten_mapping(results):
         mapping[role] = group.get("name") or ""
         for key, spec in specs.items():
             mapping[spec[0]] = group["columns"].get(key, {}).get("name") or ""
+    from logic.schema_sources import auto_plan, dump_plan
+    if "_detector" in results:
+        mapping["col_source_plan"] = dump_plan(auto_plan(results["_detector"], mapping))
     return mapping
 
 class SchemaDetector:
@@ -158,7 +161,13 @@ class SchemaDetector:
 
     def _table_score(self, role, table, cols):
         coverage = sum(bool(cols[k]["name"]) for k in REQUIRED[role])
-        if coverage < len(REQUIRED[role]) - 1:
+        if role == "tbl_academic":
+            # A semester enrollment can anchor split performance tables.
+            if not (cols["join_student"]["name"] and cols["col_record_id"]["name"]):
+                return 0
+            if not (cols["col_semester"]["name"] or any(cols[k]["name"] for k in ("col_attendance","col_marks","col_backlogs"))):
+                return 0
+        elif coverage < len(REQUIRED[role]) - 1:
             return 0
         named = normalize(table) in {normalize(n) for n in TABLE_ALIASES[role].split()}
         return min(100, round(65*coverage/len(REQUIRED[role])) +
@@ -205,10 +214,16 @@ class SchemaDetector:
                 child["columns"][child_key] = {"name":link[0],"confidence":100}
                 parent["columns"][parent_key] = {"name":link[1],"confidence":100}
         # Public ID can legitimately equal the internal key; other data fields must not overlap.
+        result["_detector"] = self
         return result
 
     def validate_mapping(self, mapping):
-        problems = []
+        from logic.schema_sources import parse_plan, validate_plan
+        problems = validate_plan(self, mapping)
+        try:
+            plan = parse_plan(mapping)
+        except (ValueError, TypeError):
+            plan = {}
         tables = [mapping.get(role) for role in FIELDS]
         if len(set(tables)) != len(tables):
             problems.append("Student, academic and department tables must be distinct.")
@@ -221,7 +236,7 @@ class SchemaDetector:
             for key, (config_key, types, _) in specs.items():
                 name = mapping.get(config_key)
                 if not name:
-                    if key in REQUIRED[role]:
+                    if key in REQUIRED[role] and config_key not in plan:
                         problems.append(f"{role}: missing {key}")
                     continue
                 col = self._metadata(table, name)
