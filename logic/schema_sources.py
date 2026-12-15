@@ -136,6 +136,9 @@ def validate_plan(detector,mapping):
     except (TypeError,ValueError) as exc:
         return [str(exc)]
     problems=[]
+    year_fk = any(f["table"] == mapping.get("tbl_student") and f["column"] == mapping.get("col_year") for f in detector.foreign_keys)
+    if year_fk and "col_year" not in plan:
+        problems.append("col_year: a foreign-key year must have a reviewed year lookup source")
     for key, source in plan.items():
         if mapping.get(key) and key!="col_year":
             problems.append(f"{key}: direct and related source both selected")

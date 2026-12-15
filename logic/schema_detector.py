@@ -73,9 +73,9 @@ def flatten_mapping(results):
         mapping[role] = group.get("name") or ""
         for key, spec in specs.items():
             mapping[spec[0]] = group["columns"].get(key, {}).get("name") or ""
-    from logic.schema_sources import auto_plan, dump_plan
-    if "_detector" in results:
-        mapping["col_source_plan"] = dump_plan(auto_plan(results["_detector"], mapping))
+    from logic.schema_sources import dump_plan
+    if "_source_plan" in results:
+        mapping["col_source_plan"] = dump_plan(results["_source_plan"])
     return mapping
 
 class SchemaDetector:
@@ -214,7 +214,8 @@ class SchemaDetector:
                 child["columns"][child_key] = {"name":link[0],"confidence":100}
                 parent["columns"][parent_key] = {"name":link[1],"confidence":100}
         # Public ID can legitimately equal the internal key; other data fields must not overlap.
-        result["_detector"] = self
+        from logic.schema_sources import auto_plan
+        result["_source_plan"] = auto_plan(self, flatten_mapping(result))
         return result
 
     def validate_mapping(self, mapping):
