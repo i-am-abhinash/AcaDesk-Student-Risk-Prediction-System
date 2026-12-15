@@ -20,7 +20,8 @@ class InsightCenter(ctk.CTkFrame):
     def __init__(self, parent, controller):
         super().__init__(parent, corner_radius=0, fg_color=COLORS["bg"])
         self.controller = controller
-        self.predictor = AdvancedRiskPredictor()
+        from logic.academic_cache import CACHE_KEY
+        self.predictor = AdvancedRiskPredictor(cache=(controller.shared_data.get('erp_config') or {}).get(CACHE_KEY))
         self.db = None
         
         self.slider_vars = {}
@@ -459,12 +460,10 @@ class InsightCenter(ctk.CTkFrame):
         if not erp_conf: return
         
         db = DBHandler(erp_conf)
-        students = db.get_all_students()
-        target = None
-        for s in students:
-            if str(s.get("registration_no", "")) == reg or str(s.get("display_reg_no", "")) == reg:
-                target = s
-                break
+        try:
+            target = db.get_student(reg)
+        finally:
+            db.close()
         
         if target:
             self.current_student_data = target
@@ -483,7 +482,7 @@ class InsightCenter(ctk.CTkFrame):
                             self.slider_vars[logical].set(float(val))
                         except: pass
             
-            base_report = self.predictor.analyze(target, year="2nd Year")
+            base_report = self.predictor.analyze(target)
             score = base_report.get("score", 0.0)
             self.student_data["base_score"] = score
             
@@ -516,7 +515,8 @@ class RiskIntelligenceDashboard(ctk.CTkFrame):
     def __init__(self, parent, controller, student_data=None):
         super().__init__(parent, fg_color="#0a0a0a")
         self.controller = controller
-        self.predictor = AdvancedRiskPredictor()
+        from logic.academic_cache import CACHE_KEY
+        self.predictor = AdvancedRiskPredictor(cache=(controller.shared_data.get('erp_config') or {}).get(CACHE_KEY))
         self.raw_data = student_data
         self.db = DBHandler(self.controller.shared_data.get("erp_config")) if self.controller.shared_data.get("erp_config") else None
         

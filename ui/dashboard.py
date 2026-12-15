@@ -164,6 +164,9 @@ class Sidebar(ctk.CTkFrame):
         self.btn_eval = self.add_btn("🧠", "Model Evaluation", lambda: self.dash.show_view("ModelEval"))
         self.btn_notes = self.add_btn("📝", "Notes Archive", lambda: self.dash.show_view("NotesArchive"))
         self.btn_pass = self.add_btn("🔒", "Change Password", self.dash.open_change_pass)
+        self.btn_sync = self.add_btn("↻", "Refresh ERP data", self.dash.refresh_academic_data)
+        self.lbl_sync = ctk.CTkLabel(self,text="",wraplength=190,text_color=COLORS["text_gray"],font=("Arial",10))
+        self.lbl_sync.pack(pady=5)
         
         # Logout Button
         logout_btn = ctk.CTkButton(
@@ -171,7 +174,7 @@ class Sidebar(ctk.CTkFrame):
             text="LOGOUT", 
             fg_color="#330000", 
             text_color=COLORS["danger"], 
-            command=lambda: self.controller.show_frame("WelcomeScreen")
+            command=self.controller.logout
         )
         logout_btn.pack(side="bottom", fill="x", padx=20, pady=20)
 
@@ -201,9 +204,20 @@ class Sidebar(ctk.CTkFrame):
         btn_frame.pack(fill="x", padx=10, pady=2)
         return btn_frame
 
+    def update_sync_status(self, message=None):
+        from logic.academic_cache import CACHE_KEY
+        session=(self.controller.shared_data.get("erp_config") or {}).get(CACHE_KEY)
+        stamp=session.updated_at.strftime("%d %b %H:%M:%S") if session and session.updated_at else "Not loaded"
+        if not message and session and (session.last_error or session.restored):
+            message=f"Saved/stale · last sync {stamp}"
+        if not message and session and session.persistence_error:
+            message=f"Local only · {stamp}"
+        self.lbl_sync.configure(text=message or f"Local SQLite · {stamp}")
+
     def refresh(self):
         username = self.controller.shared_data.get('username', 'User')
         self.lbl_user.configure(text=f"User: {username}")
+        self.update_sync_status()
         
         user_type = self.controller.shared_data.get("user_type")
         
@@ -541,7 +555,8 @@ class AnalyticsPanel(ctk.CTkFrame):
         super().__init__(parent, corner_radius=0, fg_color=COLORS["bg"])
         self.controller = controller
         self.db = None
-        self.ai = AdvancedRiskPredictor()
+        from logic.academic_cache import CACHE_KEY
+        self.ai = AdvancedRiskPredictor(cache=(controller.shared_data.get("erp_config") or {}).get(CACHE_KEY))
         self.translator = None
         self.current_branch = None
         self.current_year = None
@@ -591,9 +606,11 @@ class AnalyticsPanel(ctk.CTkFrame):
         if user_type in ["Faculty", "HOD"]:
             assigned = self.controller.shared_data.get("assigned_branch") or self.controller.shared_data.get("assigned_department")
             if assigned:
-                self.current_branch = assigned
-                self.show_year_selection()
-                return
+                scoped = self.db.get_branch_map()
+                if len(scoped)==1:
+                    self.current_branch = next(iter(scoped))
+                    self.show_year_selection()
+                    return
                 
         self.show_branch_selection()
 
@@ -1174,7 +1191,7 @@ class AnalyticsPanel(ctk.CTkFrame):
             
         conf_pill = ctk.CTkFrame(metrics_f, fg_color="#222222", corner_radius=12, height=24)
         conf_pill.pack(side="left", padx=5)
-        ctk.CTkLabel(conf_pill, text=f"Conf: {report.get('confidence_score', 0)}%", font=("Arial", 11), text_color="#ccc").pack(padx=8, pady=2)
+        ctk.CTkLabel(conf_pill, text=("Public-data estimate" if report.get("source")=="portable_progression_model" else ("Unvalidated" if report.get("confidence_score") is None else f"Model estimate: {report['confidence_score']}%")), font=("Arial", 11), text_color="#ccc").pack(padx=8, pady=2)
         
         stat = self.note_stats.get(s['id'], {})
         st = stat.get('latest_status', 'NONE') if stat else 'NONE'
@@ -1306,7 +1323,7 @@ class AnalyticsPanel(ctk.CTkFrame):
 
         ctk.CTkLabel(left_panel, text=f"{report['score']}", font=("Roboto", 48, "bold"), text_color=r_color).pack(pady=(10, 2))
         ctk.CTkLabel(left_panel, text=f"{report['level'].upper()} RISK", font=FONTS["h3"], text_color=r_color).pack(pady=(0, 2))
-        ctk.CTkLabel(left_panel, text=f"Confidence: {report.get('confidence', 0)}%", font=FONTS["body"], text_color="gray").pack(pady=(0, 20))
+        ctk.CTkLabel(left_panel, text=f"Confidence: {report.get('confidence', 'Not validated')}", font=FONTS["body"], text_color="gray").pack(pady=(0, 20))
 
         ctk.CTkFrame(left_panel, height=1, fg_color=COLORS["border"]).pack(fill="x", padx=20, pady=10)
 
@@ -1824,6 +1841,7 @@ class DashboardScreen(ctk.CTkFrame):
 
     def on_show(self):
         self.sidebar.refresh()
+        self.schedule_academic_refresh()
         needed = self.controller.shared_data.get("erp_setup_needed")
         
         if needed:
@@ -1838,7 +1856,12 @@ class DashboardScreen(ctk.CTkFrame):
             self.show_view("Analytics")
 
     def show_view(self, name):
-        if self.is_view_animating or self.current_view_name == name:
+        if self.is_view_animating:
+            return
+        if self.current_view_name == name:
+            panel=self.panels.get(name)
+            if panel and hasattr(panel,"refresh"): panel.refresh()
+            self.sidebar.update_sync_status()
             return
 
         new_panel = self.panels.get(name)
@@ -1886,6 +1909,65 @@ class DashboardScreen(ctk.CTkFrame):
             self.is_view_animating = False
             if hasattr(new_panel, 'refresh'):
                 new_panel.refresh()
+
+    def schedule_academic_refresh(self):
+        from logic.academic_cache import CACHE_KEY
+        from logic.sync_scheduler import SyncScheduler
+        session=(self.controller.shared_data.get("erp_config") or {}).get(CACHE_KEY)
+        if not session or session.closed:
+            return
+        if getattr(self,"_sync_scheduler",None):
+            self._sync_scheduler.start(immediate=session.restored)
+            return
+        def active():
+            current=(self.controller.shared_data.get("erp_config") or {}).get(CACHE_KEY)
+            return current is session and not session.closed
+        self._sync_scheduler=SyncScheduler(self.after,self.after_cancel,active,lambda:self.refresh_academic_data(automatic=True))
+        self._sync_scheduler.start(immediate=session.restored)
+
+    def cancel_academic_refresh(self):
+        if getattr(self,"_sync_scheduler",None):
+            self._sync_scheduler.stop()
+            self._sync_scheduler=None
+
+    def refresh_academic_data(self, automatic=False):
+        import queue
+        import threading
+        from logic.academic_cache import CACHE_KEY
+        session=(self.controller.shared_data.get("erp_config") or {}).get(CACHE_KEY)
+        if not session or getattr(self,"_sync_running",False):
+            return
+        self._sync_running=True
+        generation=session._generation
+        self.sidebar.update_sync_status("Refreshing ERP… using previous snapshot")
+        results=queue.Queue()
+        def worker():
+            try:
+                session.refresh()
+                results.put(None)
+            except Exception as exc:
+                results.put(str(exc))
+        def poll():
+            try: error=results.get_nowait()
+            except queue.Empty:
+                self.after(100,poll)
+                return
+            self._sync_running=False
+            if session.closed: return
+            if error:
+                self.sidebar.update_sync_status("Refresh failed · previous data retained")
+                if not automatic:
+                    ModernMessagebox("ERP refresh failed",error,"warning")
+                return
+            self.sidebar.update_sync_status()
+            if automatic:
+                if session._generation!=generation:
+                    self.sidebar.update_sync_status("New data synced · reopen view")
+                return
+            panel=self.panels.get(self.current_view_name)
+            if panel and hasattr(panel,"refresh"): panel.refresh()
+        threading.Thread(target=worker,daemon=True).start()
+        self.after(100,poll)
 
     def open_change_pass(self):
         top = ctk.CTkToplevel(self)
@@ -1940,6 +2022,11 @@ class DashboardScreen(ctk.CTkFrame):
             success, msg = CentralAuth().update_password(username, user_type, p_curr, p_new)
             
             if success:
+                from logic.academic_cache import CACHE_KEY
+                session=(self.controller.shared_data.get("erp_config") or {}).get(CACHE_KEY)
+                if session:
+                    try: session.disable_persistence()
+                    except OSError: ModernMessagebox("Cache notice","Old encrypted snapshot could not be removed. Delete it from the AcaDesk cache folder.","warning")
                 top.destroy()
                 ModernMessagebox("Success", "Security settings updated successfully.", "success")
             else:
@@ -1976,7 +2063,7 @@ class DashboardScreen(ctk.CTkFrame):
             at = att_v.get()
             mk = mrk_v.get()
             bk = bkl_v.get()
-            res = self.ai.analyze({"attendance_pct": at, "internal_marks": mk, "backlog_count": bk, "year": 2})
+            res = self.analytics.ai.analyze({"attendance_pct": at, "internal_marks": mk, "backlog_count": bk, "year": 2})
             
             level = res['level']
             action = res['action']

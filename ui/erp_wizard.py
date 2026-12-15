@@ -1,7 +1,9 @@
 import customtkinter as ctk
 import threading
 from ui.dashboard import ModernMessagebox, COLORS
-from logic.schema_detector import SchemaDetector
+from logic.schema_detector import SchemaDetector, FIELDS, REQUIRED, flatten_mapping
+from logic.db_handler import DBHandler
+from logic.schema_sources import SUPPORTED, auto_plan, choices, describe, dump_plan
 from logic.central_auth import CentralAuth
 
 class ERPWizard(ctk.CTkFrame):
@@ -121,29 +123,29 @@ class ERPWizard(ctk.CTkFrame):
         
         def scan_thread():
             detector = SchemaDetector(host, port, db, user, pwd)
-            success, msg = detector.connect()
-            if not success:
-                self.after(0, lambda: self.scan_failed(msg))
-                return
-                
-            self.after(0, lambda: self.lbl_scan_status.configure(text="Connected. Scanning metadata..."))
-            
-            if not detector.scan_schema():
-                self.after(0, lambda: self.scan_failed("Failed to read INFORMATION_SCHEMA"))
-                return
-                
-            self.after(0, lambda: self.lbl_scan_status.configure(text="Analyzing structure..."))
-            
-            results = detector.detect_schema()
-            self.after(0, lambda: self.scan_success(results, detector.tables, detector.columns))
-            
+            try:
+                success, msg = detector.connect()
+                if not success:
+                    self.after(0, lambda msg=msg: self.scan_failed(msg))
+                    return
+                if not detector.scan_schema():
+                    self.after(0, lambda msg=detector.error: self.scan_failed(msg or "Failed to read metadata"))
+                    return
+                results = detector.detect_schema()
+                self.after(0, lambda: self.scan_success(results, detector.tables, detector.columns, detector))
+            except Exception as exc:
+                self.after(0, lambda msg=str(exc): self.scan_failed(msg))
+            finally:
+                detector.close()
+
         threading.Thread(target=scan_thread, daemon=True).start()
         
     def scan_failed(self, msg):
         self.btn_action.configure(state="normal", text="SCAN & DETECT SCHEMA →")
         ModernMessagebox("Scan Failed", f"Could not connect or scan database:\n{msg}", "error")
 
-    def scan_success(self, results, all_tables, all_columns):
+    def scan_success(self, results, all_tables, all_columns, detector):
+        self.detector = detector
         self.btn_action.configure(state="normal")
         self.schema_results = results
         self.all_tables = all_tables
@@ -158,124 +160,109 @@ class ERPWizard(ctk.CTkFrame):
             
         self.field_vars = {} # group -> {key: ctk.StringVar}
 
-        def create_group(title, data, keys_to_show, color):
+        ctk.CTkLabel(self.mapping_frame, text="Review only the fields AcaDesk needs. * = required. Unavailable optional fields may remain blank.", wraplength=650).pack(pady=10)
+
+        def create_group(role, title, color):
+            data = self.schema_results[role]
             group = ctk.CTkFrame(self.mapping_frame, fg_color=COLORS["card"], corner_radius=10)
             group.pack(fill="x", pady=10, padx=5)
-            
-            header = ctk.CTkFrame(group, fg_color="transparent")
-            header.pack(fill="x", padx=15, pady=10)
-            
-            ctk.CTkLabel(header, text=title, font=("Arial", 16, "bold"), text_color=color).pack(side="left")
-            
-            conf = data["confidence"]
-            conf_color = COLORS["success"] if conf >= 80 else (COLORS["warning"] if conf >= 50 else COLORS["danger"])
-            ctk.CTkLabel(header, text=f"{conf}% Match", font=("Arial", 12, "bold"), fg_color=conf_color, text_color="black", corner_radius=5).pack(side="right", ipadx=5)
-            
-            # Table selection
-            tbl_row = ctk.CTkFrame(group, fg_color="transparent")
-            tbl_row.pack(fill="x", padx=15, pady=5)
-            ctk.CTkLabel(tbl_row, text="Table:", font=("Arial", 12, "bold"), width=120, anchor="w").pack(side="left")
+            ctk.CTkLabel(group, text=f"{title} — {data['confidence']}% match score", text_color=color, font=("Arial",16,"bold")).pack(pady=10)
             tbl_var = ctk.StringVar(value=data["name"] or "")
-            self.field_vars[title] = {"_table": tbl_var}
-            tbl_cb = ctk.CTkComboBox(tbl_row, values=[""] + self.all_tables, variable=tbl_var, width=250)
-            tbl_cb.pack(side="left", padx=10)
-            
-            # Columns
-            cols_frame = ctk.CTkFrame(group, fg_color="#222", corner_radius=5)
-            cols_frame.pack(fill="x", padx=15, pady=10)
-            
-            for key in keys_to_show:
-                col_data = data["columns"].get(key, {"name": "", "confidence": 0})
-                
-                row = ctk.CTkFrame(cols_frame, fg_color="transparent")
-                row.pack(fill="x", padx=10, pady=5)
-                
-                ctk.CTkLabel(row, text=key + ":", width=150, anchor="w").pack(side="left")
-                
-                c_conf = col_data["confidence"]
-                c_color = COLORS["success"] if c_conf >= 80 else (COLORS["warning"] if c_conf >= 50 else COLORS["danger"])
-                ctk.CTkLabel(row, text="●", text_color=c_color, width=20).pack(side="left")
-                
-                var = ctk.StringVar(value=col_data["name"] or "")
-                self.field_vars[title][key] = var
-                
-                # Dynamic column choices based on currently selected table would be ideal, 
-                # but we'll use a simple Entry for overrides to keep it straightforward.
-                ent = ctk.CTkEntry(row, textvariable=var, width=200)
-                ent.pack(side="left", padx=10)
+            self.field_vars[role] = {"_table": tbl_var}
+            widgets = {}
+            def change_table(table):
+                detected = self.detector.map_table(role, table)
+                for key, widget in widgets.items():
+                    widget.configure(values=[""] + self.detector.column_choices(table, role, key))
+                    self.field_vars[role][key].set(detected["columns"][key]["name"])
+            ctk.CTkComboBox(group, values=[""] + self.all_tables, variable=tbl_var, state="readonly", command=change_table, width=300).pack(pady=5)
+            for key, spec in FIELDS[role].items():
+                row = ctk.CTkFrame(group, fg_color="transparent")
+                row.pack(fill="x", padx=15, pady=4)
+                label = spec[0].replace("col_", "").replace("_", " ").title()
+                if key in REQUIRED[role]:
+                    label += " *"
+                ctk.CTkLabel(row, text=label, width=180, anchor="w").pack(side="left")
+                var = ctk.StringVar(value=data["columns"][key]["name"] or "")
+                self.field_vars[role][key] = var
+                widget = ctk.CTkComboBox(row, values=[""] + self.detector.column_choices(tbl_var.get(), role, key), variable=var, state="readonly", width=250)
+                widgets[key] = widget
+                widget.pack(side="left", padx=8)
+        create_group("tbl_student", "Student Data", COLORS["accent"])
+        create_group("tbl_academic", "Academic Data", "#FF9100")
+        create_group("tbl_branch", "Department Data", "#E040FB")
+        self.related_frame = ctk.CTkFrame(self.mapping_frame, fg_color=COLORS["card"])
+        self.related_frame.pack(fill="x", padx=5, pady=10)
+        self.refresh_related_sources()
 
-        create_group("Student Data", self.schema_results["tbl_student"], 
-                     ["join_student", "col_name", "join_branch", "col_year", "col_email", "col_p_phone", "col_p_email"], 
-                     COLORS["accent"])
-                     
-        create_group("Academic Data", self.schema_results["tbl_academic"], 
-                     ["join_student", "col_attendance", "col_marks", "col_backlogs", "col_tenth", "col_inter", "col_diploma", "col_lab", "col_mid", "col_cons_abs", "col_leave"], 
-                     "#FF9100")
-                     
-        create_group("Branch Data", self.schema_results["tbl_branch"], 
-                     ["join_branch", "col_branch_name"], 
-                     "#E040FB")
+    def current_direct_mapping(self):
+        mapping = {}
+        for role, fields in self.field_vars.items():
+            mapping[role] = fields["_table"].get()
+            for key, spec in FIELDS[role].items():
+                mapping[spec[0]] = fields[key].get()
+        return mapping
+
+    def refresh_related_sources(self):
+        for widget in self.related_frame.winfo_children():
+            widget.destroy()
+        mapping = self.current_direct_mapping()
+        self.reviewed_direct_mapping = mapping.copy()
+        suggestions = auto_plan(self.detector,mapping)
+        self.related_vars = {}
+        ctk.CTkLabel(self.related_frame,text="Related-table fields (review detected sources)",font=("Arial",16,"bold")).pack(pady=8)
+        ctk.CTkLabel(self.related_frame,text="Only declared foreign-key paths are suggested. Select blank to exclude a field. Ambiguous rows return missing data.",wraplength=620).pack(pady=5)
+        for key in sorted(SUPPORTED):
+            if mapping.get(key) and key!="col_year":
+                continue
+            options = {}
+            for _,plan in choices(self.detector,mapping,key):
+                label = describe(plan)
+                # Include join keys so two distinct routes remain distinguishable.
+                label += " ["+"; ".join(edge[1]+"="+edge[2] for edge in plan["path"])+"]"
+                options[label]=plan
+            if not options:
+                continue
+            selected = next((label for label,plan in options.items() if plan==suggestions.get(key)),"")
+            row = ctk.CTkFrame(self.related_frame,fg_color="transparent")
+            row.pack(fill="x",padx=10,pady=4)
+            ctk.CTkLabel(row,text=key[4:].replace("_"," ").title(),width=130,anchor="w").pack(side="left")
+            var = ctk.StringVar(value=selected)
+            ctk.CTkComboBox(row,values=[""]+list(options),variable=var,state="readonly",width=420).pack(side="left",fill="x",expand=True)
+            self.related_vars[key]=(var,options)
+        ctk.CTkButton(self.related_frame,text="Refresh related-table suggestions",command=self.refresh_related_sources).pack(pady=8)
 
     def validate_and_save(self):
+        mapping = self.current_direct_mapping()
+        if mapping != self.reviewed_direct_mapping:
+            self.refresh_related_sources()
+            self.on_validation_fail("Direct mappings changed. Review refreshed related-table suggestions and validate again.")
+            return
+        mapping["col_source_plan"] = dump_plan({key:options[var.get()] for key,(var,options) in self.related_vars.items() if var.get() in options})
+        problems = self.detector.validate_mapping(mapping)
+        if problems:
+            self.on_validation_fail("\n".join(problems))
+            return
         self.btn_action.configure(state="disabled", text="VALIDATING...")
-        
-        # 1. Gather configured values
-        s_tbl = self.field_vars["Student Data"]["_table"].get()
-        a_tbl = self.field_vars["Academic Data"]["_table"].get()
-        b_tbl = self.field_vars["Branch Data"]["_table"].get()
-        
-        s_id = self.field_vars["Student Data"]["join_student"].get()
-        s_name = self.field_vars["Student Data"]["col_name"].get()
-        s_join = self.field_vars["Academic Data"]["join_student"].get()
-        
-        att = self.field_vars["Academic Data"]["col_attendance"].get()
-        
-        # We need to construct the mapping dictionary compatible with the system
-        mapping = {
-            "tbl_student": s_tbl, 
-            "tbl_academic": a_tbl, 
-            "tbl_branch": b_tbl, 
-            "col_student_join": s_join, 
-            "col_branch_join": self.field_vars["Student Data"]["join_branch"].get(), 
-            "col_id": s_id, 
-            "col_name": s_name, 
-            "col_branch_name": self.field_vars["Branch Data"]["col_branch_name"].get(), 
-            "col_att": att, 
-            "col_marks": self.field_vars["Academic Data"]["col_marks"].get(), 
-            "col_backlogs": self.field_vars["Academic Data"]["col_backlogs"].get(), 
-            "col_tenth": self.field_vars["Academic Data"]["col_tenth"].get(),
-            "col_inter": self.field_vars["Academic Data"]["col_inter"].get(),
-            "col_diploma": self.field_vars["Academic Data"]["col_diploma"].get(),
-            "col_lab_perf": self.field_vars["Academic Data"]["col_lab"].get(),
-            "col_mid_exam": self.field_vars["Academic Data"]["col_mid"].get(),
-            "col_cons_abs": self.field_vars["Academic Data"]["col_cons_abs"].get(),
-            "col_leave_freq": self.field_vars["Academic Data"]["col_leave"].get(),
-            "col_parent_phone": self.field_vars["Student Data"]["col_p_phone"].get(),
-            "col_parent_email": self.field_vars["Student Data"]["col_p_email"].get(),
-            "col_year": self.field_vars["Student Data"]["col_year"].get(), 
-            "col_email": self.field_vars["Student Data"]["col_email"].get()
-        }
-        
+        config = dict(mapping, host=self.host.get(), port=self.port.get(),
+                      database=self.db_name.get(), user=self.user.get(), password=self.pwd.get())
         def run_test():
+            db = None
             try:
-                sql = f"SELECT s.{s_id}, s.{s_name}, a.{att} FROM {s_tbl} s JOIN {a_tbl} a ON s.{s_id} = a.{s_join} LIMIT 3"
-                import mysql.connector
-                conn = mysql.connector.connect(
-                    host=self.host.get(), user=self.user.get(), password=self.pwd.get(), 
-                    database=self.db_name.get(), port=int(self.port.get()), connect_timeout=3
-                )
-                cursor = conn.cursor(dictionary=True)
-                cursor.execute(sql)
-                samples = cursor.fetchall()
-                conn.close()
-                
-                if samples:
-                    self.after(0, lambda: self.on_validation_success(mapping, samples))
-                else:
-                    self.after(0, lambda: self.on_validation_fail("Tables joined successfully but returned 0 records."))
-            except Exception as e:
-                self.after(0, lambda: self.on_validation_fail(str(e)))
-                
+                db = DBHandler(config)
+                ok, message = db.validate_tables()
+                if not ok:
+                    raise ValueError(message)
+                db.validate_join_data()
+                # Exercise exactly the mapped production projection without importing rows.
+                db._read(f"SELECT {db._projection()} {db._latest_join()} LIMIT 0")
+                db._read(f"SELECT {db._column('b','col_branch_pk')}, {db._column('b','col_branch_name')} FROM {db._table('tbl_branch')} b LIMIT 0")
+                self.after(0, lambda: self.on_validation_success(mapping, []))
+            except Exception as exc:
+                self.after(0, lambda msg=str(exc): self.on_validation_fail(msg))
+            finally:
+                if db:
+                    db.close()
         threading.Thread(target=run_test, daemon=True).start()
 
     def on_validation_fail(self, msg):
@@ -300,13 +287,15 @@ class ERPWizard(ctk.CTkFrame):
             config_data["database"] = db
             config_data["port"] = port
             
-            self.controller.shared_data.update({
-                "erp_config": config_data, 
-                "erp_setup_needed": False
-            })
-            
-            ModernMessagebox("Success", "ERP Schema Detected & Saved Successfully!", "success")
-            self.controller.show_frame("DashboardScreen")
+            self.btn_action.configure(state="disabled",text="Loading academic data...")
+            def loaded():
+                self.btn_action.configure(state="normal",text="VALIDATE & SAVE CONFIG")
+                ModernMessagebox("Success","ERP schema saved and local academic data loaded.","success")
+                self.controller.show_frame("DashboardScreen")
+            def failed(message):
+                self.btn_action.configure(state="normal",text="VALIDATE & SAVE CONFIG")
+                ModernMessagebox("Academic data unavailable",message,"error")
+            self.controller.load_academic_session(config_data,loaded,failed)
         else:
             self.btn_action.configure(state="normal", text="VALIDATE & SAVE CONFIG")
             ModernMessagebox("Save Failed", "Could not save configuration to CentralAuth.", "error")

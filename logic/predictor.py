@@ -78,7 +78,7 @@ class RiskPredictor:
                 predictions = np.array(['Low'] * len(X))
         else:
             # Heuristic Fallback
-            conditions = [(X['backlogs'] > 2) | (X['attendance'] < 60), (X['backlogs'] > 0)]
+            conditions = [(X['backlogs'] > 2) | (X['avg_attendance'] < 60), (X['backlogs'] > 0)]
             predictions = np.select(conditions, ['High', 'Medium'], default='Low')
 
         df['risk'] = predictions

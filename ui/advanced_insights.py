@@ -44,80 +44,22 @@ class AdvancedInsightsPanel(ctk.CTkFrame):
         t.start()
 
     def _run_evaluation(self):
-        try:
-            model_path = "synapse_model.pkl"
-            if not os.path.exists(model_path):
-                model_path = os.path.join("..", "synapse_model.pkl")
-            
-            if os.path.exists(model_path):
-                self.model = joblib.load(model_path)
-            else:
-                self.after(0, self._show_error, "Model file not found. Please train the model first.")
-                return
+        from logic.academic_cache import CACHE_KEY
+        from logic.model_registry import reports
+        cache=(self.controller.shared_data.get("erp_config") or {}).get(CACHE_KEY)
+        data=reports(getattr(cache,"model_dir",None))
+        self.after(0,self._render_verified,data)
 
-            if hasattr(self.model, 'feature_names_in_'):
-                self.model_features = list(self.model.feature_names_in_)
-            else:
-                self.model_features = ['attendance', 'marks', 'backlogs'] # Fallback
-                
-            # Fetch real evaluation data from DB
-            import sys
-            sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
-            from logic.db_handler import DBHandler
-            
-            erp_conf = self.controller.shared_data.get("erp_config")
-            db = DBHandler(erp_conf) if erp_conf else None
-            
-            if db and db.connected:
-                raw_data = db.get_training_data()
-                db.close()
-                df = pd.DataFrame(raw_data)
-                
-                # Ground truth generation (following train_model logic exactly)
-                df['y_true'] = np.where(
-                    (df['avg_attendance'] < 65) | (df['backlogs'] >= 3) | (df['cgpa'] < 5.0) | (df['consecutive_absences'] >= 5),
-                    'High',
-                    np.where(
-                        (df['avg_attendance'] < 75) | (df['backlogs'] >= 1) | (df['cgpa'] < 6.5) | (df['consecutive_absences'] >= 3) | (df['avg_marks'] < 50),
-                        'Medium',
-                        'Low'
-                    )
-                )
-                
-                y_true = df['y_true'].values
-                X_test = df[self.model_features]
-            else:
-                self.after(0, self._show_error, "Database connection required for evaluation.")
-                return
-            
-            # Predictions
-            y_pred = self.model.predict(X_test)
-            y_probs = self.model.predict_proba(X_test)
-            
-            # Compute Metrics
-            acc = accuracy_score(y_true, y_pred)
-            prec = precision_score(y_true, y_pred, average='weighted', zero_division=0)
-            rec = recall_score(y_true, y_pred, average='weighted', zero_division=0)
-            f1 = f1_score(y_true, y_pred, average='weighted', zero_division=0)
-            cm = confusion_matrix(y_true, y_pred, labels=["High", "Medium", "Low"])
-            
-            # Feature Importances
-            importances = []
-            if hasattr(self.model, 'feature_importances_'):
-                importances = self.model.feature_importances_
-            
-            self.metrics_data = {
-                "accuracy": acc, "precision": prec, "recall": rec, "f1": f1,
-                "confusion_matrix": cm, "y_true": y_true, "y_probs": y_probs,
-                "importances": importances
-            }
-            
-            if hasattr(self, 'winfo_exists') and self.winfo_exists():
-                self.after(0, self._render_dashboard)
-            
-        except Exception as e:
-            if hasattr(self, 'winfo_exists') and self.winfo_exists():
-                self.after(0, self._show_error, str(e))
+    def _render_verified(self,data):
+        for widget in self.scroll.winfo_children():widget.destroy()
+        ctk.CTkLabel(self.scroll,text="Verified model insights",font=FONTS["h2"]).pack(anchor="w",pady=10)
+        if not data:
+            ctk.CTkLabel(self.scroll,text="No accepted historical-outcome model. Screening is unvalidated.",wraplength=650).pack(pady=12)
+        for cohort,meta in data.items():
+            test=meta["test"]
+            ctk.CTkLabel(self.scroll,text=f"{cohort.replace('_',' ').title()}: held-out macro F1 {test['macro_f1']:.1%}, high-risk recall {test['high_recall']:.1%}",wraplength=650).pack(anchor="w",pady=10)
+        self.metrics_data={"importances":[]}
+        self._render_dashboard()
 
     def _show_error(self, msg):
         if hasattr(self, 'loading_lbl') and self.loading_lbl.winfo_exists():
@@ -196,7 +138,9 @@ class AdvancedInsightsPanel(ctk.CTkFrame):
         }
         
         def trigger_calc(*args):
-            from logic.predictor import RiskPredictor
+            from logic.risk_engine import AdvancedRiskPredictor
+            from logic.academic_cache import CACHE_KEY
+            session=(self.controller.shared_data.get("erp_config") or {}).get(CACHE_KEY)
             features = {
                 "attendance": vars_dict["attendance"].get(),
                 "cgpa": vars_dict["cgpa"].get() / 10.0,
@@ -209,7 +153,8 @@ class AdvancedInsightsPanel(ctk.CTkFrame):
                 "consecutive_absences": vars_dict["consecutive_absences"].get(),
                 "leave_frequency": vars_dict["leave_frequency"].get()
             }
-            res = RiskPredictor().analyze_student(features, 7)
+            features.update(avg_attendance=features["attendance"],tenth=features["tenth_percentage"],inter=features["intermediate_percentage"],diploma=features["diploma_percentage"],year=2)
+            res = AdvancedRiskPredictor(cache=session).analyze(features)
             
             level = res['level']
             if level == "High":
@@ -222,7 +167,7 @@ class AdvancedInsightsPanel(ctk.CTkFrame):
                 l_col = "#00E676"
                 bg_glow = "#002411"
                 
-            risk_disp.configure(text=f"{level}\nRISK", text_color=l_col)
+            risk_disp.configure(text=f"{level}\nRISK\n{'Unvalidated screening' if res.get('source')=='unvalidated_heuristic' else 'Model estimate'}", text_color=l_col)
             results_f.configure(border_color=l_col, fg_color=bg_glow)
             
         # UI Sliders mapping

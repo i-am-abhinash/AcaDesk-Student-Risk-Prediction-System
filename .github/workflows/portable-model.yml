@@ -1,0 +1,27 @@
+name: Portable student model research
+on:
+  push:
+    branches: ['fix/erp-schema-mapping']
+    paths: ['scripts/train_portable_model.py','logic/portable_model.py','.github/workflows/portable-model.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      OPENBLAS_NUM_THREADS: '2'
+      OMP_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install pandas numpy scikit-learn
+      - run: python -m scripts.train_portable_model
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable-model-aggregate
+          path: portable_candidate.json
+          retention-days: 30

@@ -4,41 +4,24 @@ import os
 class DBHandler:
     def __init__(self, config_dict=None):
         self.config = config_dict or {}
+        from logic.academic_cache import CACHE_KEY
+        self.cache = self.config.get(CACHE_KEY)
+        self.last_error = ""
         self.connected = False
         self.conn = None
         self.cursor = None
 
+        if self.cache is not None:
+            self.connected = self.cache.ready and not self.cache.closed
+            self.map = {}
+            return
         if not self.config: return
 
-        # SAFETY NET: Use .get(key, "default_name") to prevent 'none' errors
-        self.map = {
-            "tbl_student": self.config.get("tbl_student", "student"),
-            "tbl_academic": self.config.get("tbl_academic", "academics"),
-            "tbl_history": self.config.get("tbl_history", "academic_history"),
-            "tbl_branch": self.config.get("tbl_branch", "branch"),
-            "join_student": self.config.get("col_student_join", "student_id"),
-            "join_branch": self.config.get("col_branch_join", "branch_id"),
-            "col_semester": self.config.get("col_semester", "semester"),
-            "id": self.config.get("col_id", "roll_no"),
-            "name": self.config.get("col_name", "name"),
-            "branch_name": self.config.get("col_branch_name", "branch_name"),
-            "year": self.config.get("col_year", "year"),
-            "att": self.config.get("col_att", "attendance"),
-            "marks": self.config.get("col_marks", "internal_marks"),
-            "cgpa": self.config.get("col_cgpa", "cgpa"),
-            "backlogs": self.config.get("col_backlogs", "backlogs"),
-            "tenth": self.config.get("col_tenth", "tenth_percentage"),
-            "inter": self.config.get("col_inter", "intermediate_percentage"),
-            "diploma": self.config.get("col_diploma", "diploma_percentage"),
-            "lab_perf": self.config.get("col_lab_perf", "lab_performance"),
-            "mid_exam": self.config.get("col_mid_exam", "mid_exam_score"),
-            "cons_abs": self.config.get("col_cons_abs", "consecutive_absences"),
-            "leave_freq": self.config.get("col_leave_freq", "leave_frequency"),
-            "assign_marks": self.config.get("col_assign_marks", "assignment_marks"),
-            "parent_phone": self.config.get("col_parent_phone", "parent_phone"),
-            "parent_email": self.config.get("col_p_email"),
-            "email": self.config.get("col_email")
-        }
+        # Explicit saved mappings are authoritative. No guessed optional columns.
+        from logic.schema_detector import FIELDS, MAPPING_KEYS
+        self.mapping = {key: self.config.get(key) or "" for key in MAPPING_KEYS}
+        self.map = {}
+        self.last_error = ""
         self.connect()
 
     def connect(self):
@@ -65,6 +48,7 @@ class DBHandler:
             )
             self.cursor = self.conn.cursor(dictionary=True)
             self.connected = True
+            self._load_schema_mapping()
         except mysql.connector.Error as err:
             print(f"❌ ERP Database Connection Failed: {err.msg} (Code: {err.errno})")
             if err.errno == 1045:
@@ -75,6 +59,10 @@ class DBHandler:
             self.connected = False
 
     def close(self):
+        if self.cache is not None:
+            # Closing a view handler must not close the shared session snapshot.
+            self.connected = False
+            return
         if self.cursor:
             try: self.cursor.close()
             except: pass
@@ -83,244 +71,261 @@ class DBHandler:
             except: pass
         self.connected = False
 
+    def _load_schema_mapping(self):
+        from logic.schema_detector import SchemaDetector, flatten_mapping
+        detector = SchemaDetector(None, None, self.config.get("database", "engineering_college"), None, None)
+        detector.conn = self.conn
+        self.detector = detector
+        if not detector.scan_schema():
+            self.last_error = detector.error or "Cannot read ERP metadata"
+            return
+        if not any(self.mapping.get(k) for k in ("tbl_student", "tbl_academic", "tbl_branch")):
+            self.mapping = flatten_mapping(detector.detect_schema())
+        self.map = {
+            "tbl_student": self.mapping["tbl_student"], "tbl_academic": self.mapping["tbl_academic"],
+            "tbl_branch": self.mapping["tbl_branch"], "id": self.mapping["col_id"],
+            "name": self.mapping["col_name"], "year": self.mapping["col_year"],
+            "join_student": self.mapping["col_student_join"], "join_branch": self.mapping["col_branch_join"],
+            "branch_name": self.mapping["col_branch_name"], "att": self.mapping["col_att"],
+            "marks": self.mapping["col_marks"], "backlogs": self.mapping["col_backlogs"],
+            "cgpa": self.mapping["col_cgpa"], "assign_marks": self.mapping["col_assign_marks"],
+            "tenth": self.mapping["col_tenth"], "inter": self.mapping["col_inter"],
+            "diploma": self.mapping["col_diploma"], "lab_perf": self.mapping["col_lab_perf"],
+            "mid_exam": self.mapping["col_mid_exam"], "cons_abs": self.mapping["col_cons_abs"],
+            "leave_freq": self.mapping["col_leave_freq"], "parent_phone": self.mapping["col_parent_phone"],
+            "parent_email": self.mapping["col_parent_email"], "email": self.mapping["col_email"],
+            "col_semester": self.mapping["col_semester"],
+        }
+
     def validate_tables(self):
-        if not self.conn or not self.connected:
+        if self.cache is not None:
+            return (True, "Local academic snapshot") if self.cache.ready and not self.cache.closed else (False, "Local academic snapshot unavailable")
+        if not self.connected or not self.conn:
             return False, "Not connected to database."
-        try:
-            self.cursor.execute("SHOW TABLES")
-            tables = [r[list(r.keys())[0]].lower() for r in self.cursor.fetchall()]
-            
-            missing = []
-            if self.map['tbl_student'].lower() not in tables: missing.append(self.map['tbl_student'])
-            if self.map['tbl_academic'].lower() not in tables: missing.append(self.map['tbl_academic'])
-            if self.map['tbl_branch'].lower() not in tables: missing.append(self.map['tbl_branch'])
-            
-            if missing:
-                return False, f"Missing configured tables: {', '.join(missing)}"
-            return True, "Valid"
-        except Exception as e:
-            return False, f"Error validating tables: {e}"
+        if not getattr(self, "detector", None) or self.detector.error:
+            return False, self.last_error or "ERP metadata unavailable"
+        problems = self.detector.validate_mapping(self.mapping)
+        return (False, "\n".join(problems)) if problems else (True, "Valid")
+
+    def validate_join_data(self):
+        """Check that populated child tables have at least one linked parent.
+        Read only a constant; never expose unrelated columns in setup previews.
+        """
+        self._require_mapping()
+        for child, parent, fk, pk in (
+            ("tbl_academic","tbl_student","col_student_join","col_student_pk"),
+            ("tbl_student","tbl_branch","col_branch_join","col_branch_pk"),
+        ):
+            ct, pt = self._table(child), self._table(parent)
+            fk_col, pk_col = self._column("c",fk), self._column("p",pk)
+            has_rows = self._read(f"SELECT 1 AS present FROM {ct} c WHERE {fk_col} IS NOT NULL LIMIT 1")
+            if has_rows and not self._read(f"SELECT 1 AS present FROM {ct} c JOIN {pt} p ON {fk_col} = {pk_col} LIMIT 1"):
+                raise ValueError(f"{child}: no matching records in {parent}; check join columns.")
+        return True
+
+    def _require_mapping(self):
+        valid, message = self.validate_tables()
+        if not valid:
+            raise ValueError(message)
+
+    def _table(self, key):
+        from logic.schema_detector import quote_identifier
+        return quote_identifier(self.mapping[key])
+
+    def _column(self, alias, key):
+        from logic.schema_detector import quote_identifier
+        return f"{alias}.{quote_identifier(self.mapping[key])}"
+
+    def _field_expression(self, alias, key):
+        from logic.schema_sources import expression
+        return expression(self.mapping, key, alias)
+
+    def _projection(self, training=False):
+        # Only allowlisted fields, never SELECT * or arbitrary ERP columns.
+        student = {
+            "id": "col_id", "name": "col_name", "year": "col_year", "branch": "col_branch_join",
+            "email": "col_email", "parent_email": "col_parent_email", "parent_phone": "col_parent_phone",
+        }
+        academic = {
+            "avg_attendance": "col_att", "avg_marks": "col_marks", "cgpa": "col_cgpa",
+            "backlogs": "col_backlogs", "tenth": "col_tenth", "inter": "col_inter",
+            "diploma": "col_diploma", "lab_performance": "col_lab_perf",
+            "mid_exam_score": "col_mid_exam", "assignment_marks": "col_assign_marks",
+            "consecutive_absences": "col_cons_abs", "leave_frequency": "col_leave_freq",
+        }
+        academic.update(sgpa="col_sgpa",term_units_enrolled="col_term_units_enrolled",term_units_passed="col_term_units_passed",term_finalized="col_term_finalized")
+        if not training:
+            academic["semester"]="col_semester"
+        fields = [] if training else [( "s", key, output) for output,key in student.items()]
+        fields += [("a",key,output) for output,key in academic.items()]
+        from logic.schema_detector import quote_identifier
+        return ", ".join(f"{self._field_expression(alias,key)} AS {quote_identifier(output)}" for alias,key,output in fields)
+
+    def _latest_join(self):
+        s, a = self._table("tbl_student"), self._table("tbl_academic")
+        pk = self._column("s","col_student_pk")
+        a_id = self._column("a","col_record_id")
+        a2_id = self._column("a2","col_record_id")
+        order = (self._column("a2","col_semester") + " DESC, " if self.mapping.get("col_semester") else "") + a2_id + " DESC"
+        return (f"FROM {s} s LEFT JOIN {a} a ON {a_id} = "
+                f"(SELECT {a2_id} FROM {a} a2 WHERE {self._column('a2','col_student_join')} = {pk} ORDER BY {order} LIMIT 1)")
+
+    def _read(self, sql, params=()):
+        self._require_mapping()
+        self.last_error = ""
+        self.cursor.execute(sql, params)
+        return self.cursor.fetchall()
+
+    def _format_students(self, rows):
+        for row in rows:
+            row["registration_no"] = row["display_reg_no"] = row["id"]
+            row["syear"] = row["year"] = str(row["year"])
+            row["branch"] = str(row["branch"])
+            for k in ("avg_attendance","avg_marks","cgpa","tenth","inter","diploma","lab_performance","mid_exam_score","assignment_marks","term_units_enrolled","term_units_passed","sgpa"):
+                if row.get(k) is not None:
+                    row[k] = float(row[k])
+            for k in ("backlogs","consecutive_absences","leave_frequency"):
+                if row.get(k) is not None:
+                    row[k] = int(row[k])
+        return rows
 
     def get_branch_map(self):
-        if not self.conn or not self.connected: return {}
+        if self.cache is not None:
+            return self.cache.get_branch_map()
         try:
-            # Assumes the branch table's primary key is 'id' and the student table's foreign key is join_branch
-            sql = f"SELECT id, {self.map['branch_name']} FROM {self.map['tbl_branch']}"
-            self.cursor.execute(sql)
-            return {str(r['id']): str(r[self.map['branch_name']]).upper() for r in self.cursor.fetchall()}
-        except Exception as e:
-            print(f"Branch Map Lookup Error: {e}")
+            self._require_mapping()
+            sql = f"SELECT {self._column('b','col_branch_pk')} AS bid, {self._column('b','col_branch_name')} AS bname FROM {self._table('tbl_branch')} b"
+            return {str(r["bid"]): str(r["bname"]).upper() for r in self._read(sql)}
+        except Exception as exc:
+            self.last_error = str(exc)
+            print(f"Branch map error: {exc}")
             return {}
 
     def get_all_branches(self):
-        return list(self.get_branch_map().keys())
-
-    # Keep your existing get_students and get_all_students...
+        return list(self.get_branch_map())
 
     def get_students(self, branch_id, year):
-        if not self.conn: return []
+        if self.cache is not None:
+            return self.cache.get_students(branch_id, year)
         try:
-            year_val = str(year)[0] if "Year" in str(year) else year
-            sql_select = f"s.{self.map['id']} AS sid, s.{self.map['name']} AS sname, s.{self.map['year']} AS syear, a.{self.map['att']} AS satt, a.{self.map['marks']} AS smarks, a.{self.map['backlogs']} AS sbkl"
-            if self.map['tenth']: sql_select += f", a.{self.map['tenth']} AS stenth"
-            if self.map['inter']: sql_select += f", a.{self.map['inter']} AS sinter"
-            if self.map['diploma']: sql_select += f", a.{self.map['diploma']} AS sdiploma"
-            if self.map['lab_perf']: sql_select += f", a.{self.map['lab_perf']} AS slab"
-            if self.map['mid_exam']: sql_select += f", a.{self.map['mid_exam']} AS smid"
-            if self.map['cons_abs']: sql_select += f", a.{self.map['cons_abs']} AS scons_abs"
-            if self.map['leave_freq']: sql_select += f", a.{self.map['leave_freq']} AS sleave_freq"
-            sql_select += f", a.{self.map['cgpa']} AS scgpa, a.{self.map['assign_marks']} AS sassign"
-            if self.map['parent_phone']: sql_select += f", s.{self.map['parent_phone']} AS sparent_phone"
-            if self.map['parent_email']: sql_select += f", s.{self.map['parent_email']} AS sparent_email"
-            if self.map.get('email'): sql_select += f", s.{self.map['email']} AS semail"
-
-            # Robust Year Matching
-            numeric_year = 0
-            y_str = str(year_val).lower()
-            if '1' in y_str or 'first' in y_str: numeric_year = 1
-            elif '2' in y_str or 'second' in y_str: numeric_year = 2
-            elif '3' in y_str or 'third' in y_str: numeric_year = 3
-            elif '4' in y_str or 'fourth' in y_str: numeric_year = 4
-
-            sql = f"""
-                SELECT {sql_select}
-                FROM {self.map['tbl_student']} s
-                LEFT JOIN (
-                    SELECT * FROM {self.map['tbl_academic']}
-                    WHERE id IN (
-                        SELECT MAX(id) FROM {self.map['tbl_academic']} GROUP BY {self.map['join_student']}
-                    )
-                ) a ON s.id = a.{self.map['join_student']}
-                WHERE s.{self.map['join_branch']} = %s 
-                  AND (s.{self.map['year']} = %s OR s.{self.map['year']} = %s OR s.{self.map['year']} = %s)
-            """
-            
-            with open('debug_filter.txt', 'a', encoding='utf-8') as f:
-                f.write(f"SQL: {sql}\nArgs: ({branch_id}, {year_val}, {numeric_year}, {str(numeric_year)})\n")
-                
-            self.cursor.execute(sql, (branch_id, year_val, numeric_year, str(numeric_year)))
-            
-            results = []
-            for r in self.cursor.fetchall():
-                student_data = {
-                    "id": r['sid'], 
-                    "name": r['sname'], 
-                    "year": str(r['syear']),
-                    "avg_attendance": float(r['satt']) if r['satt'] is not None else 0.0, 
-                    "avg_marks": float(r['smarks']) if r['smarks'] is not None else 0.0, 
-                    "backlogs": int(r['sbkl']) if r['sbkl'] is not None else 0
-                }
-                if 'stenth' in r: student_data['tenth'] = float(r['stenth']) if r['stenth'] is not None else None
-                if 'sinter' in r: student_data['inter'] = float(r['sinter']) if r['sinter'] is not None else None
-                if 'sdiploma' in r: student_data['diploma'] = float(r['sdiploma']) if r['sdiploma'] is not None else None
-                
-                if 'slab' in r: student_data['lab_performance'] = float(r['slab']) if r['slab'] is not None else None
-                if 'smid' in r: student_data['mid_exam_score'] = float(r['smid']) if r['smid'] is not None else None
-                if 'scons_abs' in r: student_data['consecutive_absences'] = int(r['scons_abs']) if r['scons_abs'] is not None else None
-                if 'sleave_freq' in r: student_data['leave_frequency'] = int(r['sleave_freq']) if r['sleave_freq'] is not None else None
-                if 'scgpa' in r: student_data['cgpa'] = float(r['scgpa']) if r['scgpa'] is not None else None
-                if 'sassign' in r: student_data['assignment_marks'] = float(r['sassign']) if r['sassign'] is not None else None
-                
-                if 'sparent_phone' in r: student_data['parent_phone'] = r['sparent_phone']
-                if 'sparent_email' in r: student_data['parent_email'] = r['sparent_email']
-                if 'semail' in r: student_data['email'] = r['semail']
-                
-                results.append(student_data)
-                
-            return results
-        except Exception as e:
-            with open('debug_filter.txt', 'a', encoding='utf-8') as f:
-                f.write(f"Fetch Students Error: {e}\n")
-            print(f"Fetch Students Error: {e}")
+            self._require_mapping()
+            text = str(year).strip().lower()
+            year_aliases = {"first year":1,"second year":2,"third year":3,"fourth year":4,"1st year":1,"2nd year":2,"3rd year":3,"4th year":4}
+            n = year_aliases.get(text, year)
+            if str(n) in ("1","2","3","4"):
+                i = int(n)
+                variants = (str(year),str(i),("First Year","Second Year","Third Year","Fourth Year")[i-1],("1st Year","2nd Year","3rd Year","4th Year")[i-1])
+            else:
+                variants = (str(year),)*4
+            sql = f"SELECT {self._projection()} {self._latest_join()} WHERE {self._column('s','col_branch_join')} = %s AND CAST({self._field_expression('s','col_year')} AS CHAR) IN (%s,%s,%s,%s)"
+            return self._format_students(self._read(sql,(branch_id,*variants)))
+        except Exception as exc:
+            self.last_error = str(exc)
+            print(f"Fetch students error: {exc}")
             return []
 
     def get_all_students(self):
-        if not self.conn: return []
+        if self.cache is not None:
+            return self.cache.get_all_students()
         try:
-            sql_select = f"s.{self.map['id']} AS sid, s.{self.map['join_branch']} AS bid, s.{self.map['year']} AS syear, a.{self.map['att']} AS att, a.{self.map['marks']} AS marks, a.{self.map['backlogs']} AS bkl"
-            if self.map['tenth']: sql_select += f", a.{self.map['tenth']} AS stenth"
-            if self.map['inter']: sql_select += f", a.{self.map['inter']} AS sinter"
-            if self.map['diploma']: sql_select += f", a.{self.map['diploma']} AS sdiploma"
-            if self.map['lab_perf']: sql_select += f", a.{self.map['lab_perf']} AS slab"
-            if self.map['mid_exam']: sql_select += f", a.{self.map['mid_exam']} AS smid"
-            if self.map['cons_abs']: sql_select += f", a.{self.map['cons_abs']} AS scons_abs"
-            if self.map['leave_freq']: sql_select += f", a.{self.map['leave_freq']} AS sleave_freq"
-            sql_select += f", a.{self.map['cgpa']} AS scgpa, a.{self.map['assign_marks']} AS sassign"
-            if self.map['email']: sql_select += f", s.{self.map['email']} AS semail"
-            if self.map['parent_email']: sql_select += f", s.{self.map['parent_email']} AS sparent_email"
-
-            sql = f"""
-                SELECT {sql_select}
-                FROM {self.map['tbl_student']} s
-                LEFT JOIN (
-                    SELECT * FROM {self.map['tbl_academic']}
-                    WHERE id IN (
-                        SELECT MAX(id) FROM {self.map['tbl_academic']} GROUP BY {self.map['join_student']}
-                    )
-                ) a ON s.id = a.{self.map['join_student']}
-            """
-            self.cursor.execute(sql)
-            
-            results = []
-            for r in self.cursor.fetchall():
-                sd = {
-                    "id": r.get('sid'),
-                    "display_reg_no": r.get('sid'),
-                    "registration_no": r.get('sid'),
-                    "branch": str(r['bid']), 
-                    "syear": str(r.get('syear', '')),
-                    "year": str(r.get('syear', '')),
-                    "avg_attendance": float(r['att']) if r['att'] is not None else 0.0, 
-                    "avg_marks": float(r['marks']) if r['marks'] is not None else 0.0, 
-                    "backlogs": int(r['bkl']) if r['bkl'] is not None else 0,
-                    "tenth": float(r['stenth']) if r.get('stenth') is not None else 0.0,
-                    "inter": float(r['sinter']) if r.get('sinter') is not None else 0.0,
-                    "diploma": float(r['sdiploma']) if r.get('sdiploma') is not None else 0.0,
-                    "lab_performance": float(r['slab']) if r.get('slab') is not None else 0.0,
-                    "mid_exam_score": float(r['smid']) if r.get('smid') is not None else 0.0,
-                    "consecutive_absences": int(r['scons_abs']) if r.get('scons_abs') is not None else 0,
-                    "leave_frequency": int(r['sleave_freq']) if r.get('sleave_freq') is not None else 0,
-                    "cgpa": float(r['scgpa']) if r.get('scgpa') is not None else 0.0,
-                    "assignment_marks": float(r['sassign']) if r.get('sassign') is not None else 0.0
-                }
-                if 'semail' in r: sd['email'] = r['semail']
-                if 'sparent_email' in r: sd['parent_email'] = r['sparent_email']
-                results.append(sd)
-            return results
-        except Exception as e: 
-            print(f"Fetch All Students Error: {e}")
+            self._require_mapping()
+            return self._format_students(self._read(f"SELECT {self._projection()} {self._latest_join()}"))
+        except Exception as exc:
+            self.last_error = str(exc)
+            print(f"Fetch all students error: {exc}")
             return []
 
     def get_training_data(self):
-        if not self.conn: return []
+        if self.cache is not None:
+            return self.cache.get_training_data()
         try:
-            sql_select = f"a.{self.map['att']} AS att, a.{self.map['marks']} AS marks, a.{self.map['backlogs']} AS bkl"
-            if self.map['tenth']: sql_select += f", a.{self.map['tenth']} AS stenth"
-            if self.map['inter']: sql_select += f", a.{self.map['inter']} AS sinter"
-            if self.map['diploma']: sql_select += f", a.{self.map['diploma']} AS sdiploma"
-            if self.map['lab_perf']: sql_select += f", a.{self.map['lab_perf']} AS slab"
-            if self.map['mid_exam']: sql_select += f", a.{self.map['mid_exam']} AS smid"
-            if self.map['cons_abs']: sql_select += f", a.{self.map['cons_abs']} AS scons_abs"
-            if self.map['leave_freq']: sql_select += f", a.{self.map['leave_freq']} AS sleave_freq"
-            sql_select += f", a.{self.map['cgpa']} AS scgpa, a.{self.map['assign_marks']} AS sassign"
-
-            sql = f"""
-                SELECT {sql_select}
-                FROM {self.map['tbl_academic']} a
-                JOIN {self.map['tbl_student']} s ON s.id = a.{self.map['join_student']}
-            """
-            self.cursor.execute(sql)
-            
-            results = []
-            for r in self.cursor.fetchall():
-                sd = {
-                    "avg_attendance": float(r['att']) if r['att'] is not None else 0.0, 
-                    "avg_marks": float(r['marks']) if r['marks'] is not None else 0.0, 
-                    "backlogs": int(r['bkl']) if r['bkl'] is not None else 0,
-                    "tenth": float(r['stenth']) if r.get('stenth') is not None else 0.0,
-                    "inter": float(r['sinter']) if r.get('sinter') is not None else 0.0,
-                    "diploma": float(r['sdiploma']) if r.get('sdiploma') is not None else 0.0,
-                    "lab_performance": float(r['slab']) if r.get('slab') is not None else 0.0,
-                    "mid_exam_score": float(r['smid']) if r.get('smid') is not None else 0.0,
-                    "consecutive_absences": int(r['scons_abs']) if r.get('scons_abs') is not None else 0,
-                    "leave_frequency": int(r['sleave_freq']) if r.get('sleave_freq') is not None else 0,
-                    "cgpa": float(r['scgpa']) if r.get('scgpa') is not None else 0.0,
-                    "assignment_marks": float(r['sassign']) if r.get('sassign') is not None else 0.0
-                }
-                results.append(sd)
-            return results
-        except Exception as e: 
-            print(f"Fetch Training Data Error: {e}")
+            self._require_mapping()
+            sql = f"SELECT {self._projection(training=True)} FROM {self._table('tbl_academic')} a JOIN {self._table('tbl_student')} s ON {self._column('a','col_student_join')} = {self._column('s','col_student_pk')}"
+            rows = self._read(sql)
+            return [{key: float(value) if value is not None else None for key,value in row.items()} for row in rows]
+        except Exception as exc:
+            self.last_error = str(exc)
+            print(f"Fetch training data error: {exc}")
             return []
 
     def get_student_history(self, student_id):
-        if not self.conn: return []
-        
-        # Try fetching real data first
+        if self.cache is not None:
+            return self.cache.get_student_history(student_id)
         try:
-            sql = f"""
-                SELECT a.semester,
-                       a.cgpa,
-                       a.attendance_percentage AS att,
-                       a.backlog_count AS bkl
-                FROM {self.map['tbl_academic']} a
-                JOIN {self.map['tbl_student']} s ON a.{self.map['join_student']} = s.id
-                WHERE s.{self.map['id']} = %s
-                ORDER BY a.semester ASC
-            """
-            self.cursor.execute(sql, (student_id,))
-            records = self.cursor.fetchall()
-            if records:
-                return [{"semester": int(r['semester']), "cgpa": float(r['cgpa']),
-                         "attendance": float(r['att']), "backlogs": int(r['bkl'])} for r in records]
-        except Exception as e:
-            # Silently ignore the error since we expect the table to be missing in some ERPs
-            print(f"Error fetching academic_records: {e}")
-            pass
-            
-        return []
+            self._require_mapping()
+            if not self.mapping.get("col_semester"):
+                return []
+            keys = {"semester":"col_semester","cgpa":"col_cgpa","attendance":"col_att","backlogs":"col_backlogs"}
+            fields = ", ".join(f"{self._field_expression('a',key)} AS {name}" for name,key in keys.items())
+            sql = f"SELECT {fields} FROM {self._table('tbl_academic')} a JOIN {self._table('tbl_student')} s ON {self._column('a','col_student_join')} = {self._column('s','col_student_pk')} WHERE {self._column('s','col_id')} = %s ORDER BY {self._column('a','col_semester')}"
+            rows = self._read(sql,(student_id,))
+            return [dict(semester=int(row["semester"]), cgpa=float(row["cgpa"]), attendance=float(row["attendance"]), backlogs=int(row["backlogs"])) for row in rows if all(row.get(k) is not None for k in keys)]
+        except Exception as exc:
+            self.last_error = str(exc)
+            print(f"Fetch history error: {exc}")
+            return []
+
+    def get_department_students(self, branch):
+        if self.cache is not None:
+            return self.cache.get_department_students(branch)
+        return [r for r in self.get_all_students() if str(r["branch"]) == str(branch)]
+
+    def get_student(self, student_id):
+        if self.cache is not None:
+            return self.cache.get_student(student_id)
+        return next((r for r in self.get_all_students() if str(r["id"])==str(student_id)),None)
+
+    def read_academic_snapshot(self, role, assignment=None):
+        """Three bulk reads in a consistent remote transaction; never used by views."""
+        from logic.academic_cache import allowed_branches
+        from logic.schema_detector import quote_identifier as q
+        self._require_mapping()
+        if self.cache is not None:
+            raise RuntimeError("Cannot reload from a local handler.")
+        self.conn.rollback()
+        self.conn.start_transaction(consistent_snapshot=True,isolation_level="REPEATABLE READ",readonly=True)
+        try:
+            branch_sql=f"SELECT {self._column('b','col_branch_pk')} AS bid, {self._column('b','col_branch_name')} AS bname FROM {self._table('tbl_branch')} b"
+            branches={str(r["bid"]):str(r["bname"]).upper() for r in self._read(branch_sql)}
+            scope=allowed_branches(branches,role,assignment)
+            where=""
+            params=()
+            if role!="Admin":
+                where=f" WHERE {self._column('s','col_branch_join')} = %s"
+                params=(next(iter(scope)),)
+            students=self._format_students(self._read(f"SELECT {self._projection()} {self._latest_join()}{where}",params))
+            semester=self._field_expression("a","col_semester")
+            sql=(f"SELECT {self._column('s','col_id')} AS student_id, {semester} AS semester, {self._projection(training=True)} "
+                 f"FROM {self._table('tbl_academic')} a JOIN {self._table('tbl_student')} s "
+                 f"ON {self._column('a','col_student_join')} = {self._column('s','col_student_pk')}{where}")
+            records=self._read(sql,params)
+            for row in records:
+                for k in row:
+                    if k not in ("student_id","semester","term_finalized") and row[k] is not None:
+                        row[k]=float(row[k])
+            return scope,students,records
+        finally:
+            self.conn.rollback()
+
+    def _remote_operation(self, method, *args):
+        # Preserve the existing intervention workflow; academic data stays local.
+        if self.cache.closed:
+            raise RuntimeError("Academic session has ended.")
+        with self.cache._lock:
+            if self.cache.closed: raise RuntimeError("Academic session has ended.")
+            config=dict(self.cache.config)
+        remote=DBHandler(config)
+        try:
+            return getattr(remote,method)(*args)
+        finally:
+            remote.close()
 
     def get_interventions(self, student_id):
+        if self.cache is not None:
+            if not self.cache.get_student(student_id): return []
+            rows=self._remote_operation('get_interventions',student_id)
+            self._visible_interventions={row['id'] for row in rows}
+            return rows
         if not self.conn: return []
         try:
             sql = "SELECT id, recommendation_text, priority, status, reason, date_created FROM interventions WHERE student_id = %s ORDER BY priority ASC, date_created DESC"
@@ -331,6 +336,9 @@ class DBHandler:
             return []
 
     def save_intervention(self, student_id, text, priority, status, reason):
+        if self.cache is not None:
+            if not self.cache.get_student(student_id): return False
+            return self._remote_operation('save_intervention',student_id,text,priority,status,reason)
         if not self.conn: return False
         try:
             sql = "INSERT INTO interventions (student_id, recommendation_text, priority, status, reason) VALUES (%s, %s, %s, %s, %s)"
@@ -342,6 +350,10 @@ class DBHandler:
             return None
 
     def update_intervention_status(self, intervention_id, status):
+        if self.cache is not None:
+            # Only intervention IDs previously displayed by this handler may be updated.
+            if intervention_id not in getattr(self,'_visible_interventions',set()): return False
+            return self._remote_operation('update_intervention_status',intervention_id,status)
         if not self.conn: return False
         try:
             sql = "UPDATE interventions SET status = %s WHERE id = %s"
