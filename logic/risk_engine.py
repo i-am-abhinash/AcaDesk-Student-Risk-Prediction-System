@@ -15,6 +15,8 @@ Guarantees:
 from __future__ import annotations
 import math
 import random
+import os
+import threading
 from typing import Any
 
 # ═══════════════════════════════════════════════════════════════
@@ -146,10 +148,39 @@ class _RiskIntelligence:
 # ═══════════════════════════════════════════════════════════════
 
 class AdvancedRiskPredictor:
-    def __init__(self, db_handler=None):
+    def __init__(self, db_handler=None, cache=None):
         self.db = db_handler
+        self.cache = cache if cache is not None else getattr(db_handler,"cache",None)
+        self._models = {}
+        self._model_lock = threading.RLock()
+
+    @staticmethod
+    def _model_version(name):
+        for path in (name,os.path.join("..",name)):
+            try:
+                stat=os.stat(path)
+                return (os.path.abspath(path),stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
+            except OSError:
+                continue
+        return (name,"missing")
+
+    def _model(self, name, factory):
+        version=self._model_version(name)
+        with self._model_lock:
+            saved=self._models.get(name)
+            if saved is None or saved[0]!=version:
+                saved=(version,factory())
+                self._models[name]=saved
+            return saved[1]
 
     def analyze(self, student_row: dict[str, Any], year: Any = None) -> dict[str, Any]:
+        if self.cache is None:
+            return self._analyze_uncached(student_row,year)
+        return self.cache.cached_prediction("individual",[student_row],
+            ["risk-engine-cache-v1",self._model_version("first_year_model.pkl")],str(year),
+            lambda:self._analyze_uncached(student_row,year))
+
+    def _analyze_uncached(self, student_row: dict[str, Any], year: Any = None) -> dict[str, Any]:
         """Unified Intelligence Pipeline"""
         
         # 1. Feature Extraction
@@ -168,8 +199,12 @@ class AdvancedRiskPredictor:
         
         if is_first:
             from logic.first_year_predictor import FirstYearPredictor
-            fy_pred = FirstYearPredictor()
-            fy_report = fy_pred.analyze_student(features)
+            fy_pred = self._model("first_year_model.pkl",FirstYearPredictor)
+            fy_inputs = dict(features,attendance=features.get("attendance_pct"),
+                tenth_percentage=student_row.get("tenth",features.get("tenth_percentage")),
+                intermediate_percentage=student_row.get("inter",features.get("inter_percentage")),
+                diploma_percentage=student_row.get("diploma",student_row.get("diploma_percentage")))
+            fy_report = fy_pred.analyze_student(fy_inputs)
             
             # 3. Format Response for First Year
             score = fy_report["risk_score"]
@@ -305,11 +340,19 @@ class AdvancedRiskPredictor:
         
         return {
             "academic": gen(base, level),
-            "attendance": gen(f.get("attendance_pct", 80), level),
+            "attendance": gen(f.get("attendance_pct") if f.get("attendance_pct") is not None else 80, level),
             "risk": [20, 25, 40, 60] if level == "High" else [10, 15, 12, 15]
         }
 
     def batch_analyze(self, students: list[dict]):
+        if self.cache is None:
+            return self._batch_uncached(students)
+        result=self.cache.cached_prediction("batch",students,
+            ["risk-engine-cache-v1",self._model_version("first_year_model.pkl"),self._model_version("synapse_model.pkl")],None,
+            lambda:self._batch_uncached(students))
+        return tuple(result)
+
+    def _batch_uncached(self, students: list[dict]):
         standard_students = []
         first_year_students = []
         for s in students:
@@ -324,7 +367,7 @@ class AdvancedRiskPredictor:
         
         if standard_students:
             from logic.predictor import RiskPredictor
-            rp = RiskPredictor()
+            rp = self._model("synapse_model.pkl",RiskPredictor)
             g_std, b_std = rp.batch_analyze(standard_students)
             for k in global_stats: global_stats[k] += g_std.get(k, 0)
             for b, stats in b_std.items():
@@ -333,7 +376,7 @@ class AdvancedRiskPredictor:
                 
         if first_year_students:
             from logic.first_year_predictor import FirstYearPredictor
-            fp = FirstYearPredictor()
+            fp = self._model("first_year_model.pkl",FirstYearPredictor)
             g_fy, b_fy = fp.batch_analyze(first_year_students)
             for k in global_stats: global_stats[k] += g_fy.get(k, 0)
             for b, stats in b_fy.items():

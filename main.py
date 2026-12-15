@@ -164,7 +164,7 @@ class RiskAnalysisApp(ctk.CTk):
         self.end_academic_session()
         self.show_frame("WelcomeScreen")
 
-    def load_academic_session(self, config, on_success, on_failure):
+    def load_academic_session(self, config, on_success, on_failure, account_password=None):
         """Preload the complete scoped snapshot off the Tk main thread."""
         import queue
         import threading
@@ -172,13 +172,22 @@ class RiskAnalysisApp(ctk.CTk):
         role = self.shared_data.get("user_type")
         assignment = self.shared_data.get("assigned_branch") or self.shared_data.get("assigned_department")
         session = AcademicCache(config,role,assignment)
+        college=self.shared_data.get("college_name")
+        username=self.shared_data.get("username")
         prior_pending = getattr(self,"_pending_academic_session",None)
         if prior_pending: prior_pending.close()
         self._pending_academic_session = session
         results = queue.Queue()
         def worker():
             try:
-                session.refresh()
+                if account_password:
+                    try:
+                        session.attach_store(college,username,account_password)
+                    except Exception as exc:
+                        session.persistence_error=f"Encrypted cache unavailable: {type(exc).__name__}"
+                # Central authentication has already succeeded. Only this scope can restore.
+                if not session.restore():
+                    session.refresh()
                 results.put((True,None))
             except Exception as exc:
                 session.close()
@@ -399,7 +408,7 @@ class WelcomeScreen(ctk.CTkFrame):
                             self.controller.show_frame("ERPWizard")
                         else:
                             self.controller.end_academic_session()
-                    self.controller.load_academic_session(erp_config,loaded,failed)
+                    self.controller.load_academic_session(erp_config,loaded,failed,account_password=p)
                     return
                 else:
                     if user['role'] == "Faculty" or user['role'] == "HOD":

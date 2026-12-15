@@ -208,8 +208,10 @@ class Sidebar(ctk.CTkFrame):
         from logic.academic_cache import CACHE_KEY
         session=(self.controller.shared_data.get("erp_config") or {}).get(CACHE_KEY)
         stamp=session.updated_at.strftime("%d %b %H:%M:%S") if session and session.updated_at else "Not loaded"
-        if not message and session and session.last_error:
-            message=f"Stale · last sync {stamp}"
+        if not message and session and (session.last_error or session.restored):
+            message=f"Saved/stale · last sync {stamp}"
+        if not message and session and session.persistence_error:
+            message=f"Local only · {stamp}"
         self.lbl_sync.configure(text=message or f"Local SQLite · {stamp}")
 
     def refresh(self):
@@ -553,7 +555,8 @@ class AnalyticsPanel(ctk.CTkFrame):
         super().__init__(parent, corner_radius=0, fg_color=COLORS["bg"])
         self.controller = controller
         self.db = None
-        self.ai = AdvancedRiskPredictor()
+        from logic.academic_cache import CACHE_KEY
+        self.ai = AdvancedRiskPredictor(cache=(controller.shared_data.get("erp_config") or {}).get(CACHE_KEY))
         self.translator = None
         self.current_branch = None
         self.current_year = None
@@ -1838,6 +1841,7 @@ class DashboardScreen(ctk.CTkFrame):
 
     def on_show(self):
         self.sidebar.refresh()
+        self.schedule_academic_refresh()
         needed = self.controller.shared_data.get("erp_setup_needed")
         
         if needed:
@@ -1852,7 +1856,12 @@ class DashboardScreen(ctk.CTkFrame):
             self.show_view("Analytics")
 
     def show_view(self, name):
-        if self.is_view_animating or self.current_view_name == name:
+        if self.is_view_animating:
+            return
+        if self.current_view_name == name:
+            panel=self.panels.get(name)
+            if panel and hasattr(panel,"refresh"): panel.refresh()
+            self.sidebar.update_sync_status()
             return
 
         new_panel = self.panels.get(name)
@@ -1901,7 +1910,19 @@ class DashboardScreen(ctk.CTkFrame):
             if hasattr(new_panel, 'refresh'):
                 new_panel.refresh()
 
-    def refresh_academic_data(self):
+    def schedule_academic_refresh(self):
+        from logic.academic_cache import CACHE_KEY
+        session=(self.controller.shared_data.get("erp_config") or {}).get(CACHE_KEY)
+        if not session or session.closed or getattr(self,"_sync_timer",None): return
+        def tick():
+            self._sync_timer=None
+            current=(self.controller.shared_data.get("erp_config") or {}).get(CACHE_KEY)
+            if current is not session or session.closed: return
+            self.refresh_academic_data(automatic=True)
+            self._sync_timer=self.after(300000,tick)
+        self._sync_timer=self.after(1000 if session.restored else 300000,tick)
+
+    def refresh_academic_data(self, automatic=False):
         import queue
         import threading
         from logic.academic_cache import CACHE_KEY
@@ -1909,6 +1930,7 @@ class DashboardScreen(ctk.CTkFrame):
         if not session or getattr(self,"_sync_running",False):
             return
         self._sync_running=True
+        generation=session._generation
         self.sidebar.update_sync_status("Refreshing ERP… using previous snapshot")
         results=queue.Queue()
         def worker():
@@ -1926,9 +1948,14 @@ class DashboardScreen(ctk.CTkFrame):
             if session.closed: return
             if error:
                 self.sidebar.update_sync_status("Refresh failed · previous data retained")
-                ModernMessagebox("ERP refresh failed",error,"warning")
+                if not automatic:
+                    ModernMessagebox("ERP refresh failed",error,"warning")
                 return
             self.sidebar.update_sync_status()
+            if automatic:
+                if session._generation!=generation:
+                    self.sidebar.update_sync_status("New data synced · reopen view")
+                return
             panel=self.panels.get(self.current_view_name)
             if panel and hasattr(panel,"refresh"): panel.refresh()
         threading.Thread(target=worker,daemon=True).start()
@@ -1987,6 +2014,11 @@ class DashboardScreen(ctk.CTkFrame):
             success, msg = CentralAuth().update_password(username, user_type, p_curr, p_new)
             
             if success:
+                from logic.academic_cache import CACHE_KEY
+                session=(self.controller.shared_data.get("erp_config") or {}).get(CACHE_KEY)
+                if session:
+                    try: session.disable_persistence()
+                    except OSError: ModernMessagebox("Cache notice","Old encrypted snapshot could not be removed. Delete it from the AcaDesk cache folder.","warning")
                 top.destroy()
                 ModernMessagebox("Success", "Security settings updated successfully.", "success")
             else:

@@ -7,6 +7,9 @@ on:
       - 'logic/schema*'
       - 'logic/db_handler.py'
       - 'logic/academic_cache.py'
+      - 'logic/snapshot_store.py'
+      - 'logic/risk_engine.py'
+      - 'logic/predictor.py'
       - 'main.py'
       - 'ui/dashboard.py'
       - 'logic/central_auth.py'
@@ -43,6 +46,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install mysql-connector-python
+      - run: python -m pip install mysql-connector-python cryptography numpy pandas joblib scikit-learn
       - run: python -m compileall -q main.py logic ui tests
       - run: python -m unittest discover -s tests -v

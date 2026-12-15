@@ -1,10 +1,11 @@
 """Session-scoped, local SQLite academic snapshot.
 
 A single in-memory SQLite database is shared by the authenticated desktop
-session. No student records, credentials or contact details survive logout
-on disk. Read transactions never contact the ERP. Refresh is all-or-nothing.
+session. An optional password-encrypted restart snapshot stores only authorized
+academic records. Read transactions never contact the ERP.
 """
 import json
+import hashlib
 import sqlite3
 import threading
 from datetime import datetime, timezone
@@ -35,6 +36,7 @@ def encode(value):
     from decimal import Decimal
     def scalar(item):
         if isinstance(item,Decimal): return float(item)
+        if type(item).__module__.startswith("numpy") and hasattr(item,"item"): return item.item()
         raise TypeError(f"Unsupported cache value: {type(item).__name__}")
     return json.dumps(value,allow_nan=False,separators=(",",":"),default=scalar)
 
@@ -44,6 +46,12 @@ class AcademicCache:
         self.role, self.assignment = role, assignment
         self._lock = threading.RLock()
         self._refresh_lock = threading.Lock()
+        self._prediction_lock = threading.RLock()
+        self._generation = 0
+        self._digest = None
+        self.store = None
+        self.persistence_error = ""
+        self.restored = False
         self._conn = sqlite3.connect(":memory:",check_same_thread=False)
         self._conn.executescript("""
             PRAGMA temp_store=MEMORY;
@@ -52,6 +60,7 @@ class AcademicCache:
             CREATE INDEX student_branch_year ON students(branch,year,id);
             CREATE TABLE records (student_id TEXT NOT NULL,sequence INTEGER NOT NULL,semester INTEGER,payload TEXT NOT NULL,PRIMARY KEY(student_id,sequence));
             CREATE INDEX record_student_semester ON records(student_id,semester);
+            CREATE TABLE predictions (cache_key TEXT PRIMARY KEY,payload TEXT NOT NULL);
         """)
         self.ready = False
         self.closed = False
@@ -76,13 +85,15 @@ class AcademicCache:
                 else:
                     snapshot = loader(config,self.role,self.assignment)
                 self.replace(*snapshot)
+                self.restored = False
+                self._persist()
                 return self.updated_at
             except Exception as exc:
                 with self._lock:
                     self.last_error = str(exc)
                 raise
 
-    def replace(self, branches, students, records):
+    def replace(self, branches, students, records, saved_at=None):
         # Validate and prepare before replacing the previously usable snapshot.
         scoped = allowed_branches(branches,self.role,self.assignment)
         student_rows, record_rows, ids = [], [], set()
@@ -103,19 +114,112 @@ class AcademicCache:
             semester = row.get("semester")
             payload = {k:row.get(k) for k in FEATURES}
             record_rows.append((sid,i,int(semester) if semester is not None else None,encode(payload)))
+        digest=hashlib.sha256(encode([sorted(scoped.items()),sorted(student_rows),sorted((sid,semester if semester is not None else -1,payload) for sid,_,semester,payload in record_rows)]).encode()).hexdigest()
         with self._lock:
             if self.closed:
                 raise RuntimeError("Academic session has ended.")
             with self._conn:
+                if digest != self._digest:
+                    self._conn.execute("DELETE FROM predictions")
                 self._conn.execute("DELETE FROM records")
                 self._conn.execute("DELETE FROM students")
                 self._conn.execute("DELETE FROM branches")
                 self._conn.executemany("INSERT INTO branches VALUES (?,?)",[(str(k),str(v)) for k,v in scoped.items()])
                 self._conn.executemany("INSERT INTO students VALUES (?,?,?,?)",student_rows)
                 self._conn.executemany("INSERT INTO records VALUES (?,?,?,?)",record_rows)
-            self.updated_at = datetime.now(timezone.utc).astimezone()
+            if digest != self._digest:
+                self._generation += 1
+                self._digest = digest
+            self.updated_at = datetime.fromtimestamp(saved_at,timezone.utc).astimezone() if saved_at is not None else datetime.now(timezone.utc).astimezone()
             self.last_error = ""
             self.ready = True
+
+    def attach_store(self, college, username, password, directory=None):
+        from logic.snapshot_store import SnapshotStore, scope_digest
+        with self._lock:
+            if self.closed:
+                raise RuntimeError("Academic session has ended.")
+            scope=scope_digest(self.config,college,username,self.role,self.assignment)
+        store=SnapshotStore(scope,password,directory)
+        with self._lock:
+            if self.closed:
+                store.close()
+                raise RuntimeError("Academic session has ended.")
+            self.store=store
+
+    def restore(self):
+        with self._lock:
+            if not self.store or self.closed:
+                return False
+            try:
+                obj=self.store.load()
+                if not obj:
+                    return False
+                self.replace(obj["branches"],obj["students"],obj["records"],saved_at=obj["saved_at"])
+                self.restored=True
+                return True
+            except Exception as exc:
+                self.persistence_error=f"Saved snapshot unavailable: {type(exc).__name__}"
+                return False
+
+    def _persist(self):
+        with self._lock:
+            if self.closed or not self.store or not self.ready:
+                return
+            try:
+                branches=self.get_branch_map()
+                students=self.get_all_students()
+                records=[]
+                for sid,semester,payload in self._read("SELECT student_id,semester,payload FROM records ORDER BY student_id,sequence"):
+                    row=json.loads(payload)
+                    row.update(student_id=sid,semester=semester)
+                    records.append(row)
+                self.store.save(branches,students,records,self.updated_at.timestamp())
+                self.persistence_error=""
+            except Exception as exc:
+                self.persistence_error=f"Encrypted snapshot save failed: {type(exc).__name__}"
+
+    def disable_persistence(self):
+        with self._lock:
+            if self.store:
+                try:
+                    self.store.delete()
+                finally:
+                    self.store.close()
+                    self.store=None
+
+    def _matches(self, rows):
+        for row in rows:
+            if row.get("id") is None or self.get_student(row["id"]) != row:
+                return False
+        return True
+
+    def cached_prediction(self, namespace, rows, version, arguments, compute):
+        """Cache genuine, unmodified snapshot rows only; simulation stays uncached."""
+        with self._prediction_lock:
+            with self._lock:
+                if self.closed or not self.ready or not rows or not self._matches(rows):
+                    generation=None
+                else:
+                    generation=self._generation
+                    key=hashlib.sha256(encode([namespace,version,arguments,rows]).encode()).hexdigest()
+                    existing=self._read("SELECT payload FROM predictions WHERE cache_key=?",(key,))
+                    if existing:
+                        return json.loads(existing[0][0])
+            result=compute()
+            if generation is not None:
+                try:
+                    payload=encode(result)
+                except (ValueError,TypeError):
+                    return result
+                with self._lock:
+                    if not self.closed and self._generation==generation:
+                        with self._conn:
+                            self._conn.execute("INSERT OR REPLACE INTO predictions VALUES (?,?)",(key,payload))
+                            # Bound cache storage; individual reports and batch summaries share it.
+                            self._conn.execute("DELETE FROM predictions WHERE rowid IN (SELECT rowid FROM predictions ORDER BY rowid DESC LIMIT -1 OFFSET 20000)")
+                        return json.loads(payload)
+            return result
 
     def _read(self, sql, params=()):
         with self._lock:
@@ -156,4 +260,7 @@ class AcademicCache:
                 self.closed=True
                 self.ready=False
                 self.config.clear()
+                if self.store:
+                    self.store.close()
+                    self.store=None
                 self._conn.close()

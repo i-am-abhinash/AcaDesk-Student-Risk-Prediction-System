@@ -20,7 +20,8 @@ class InsightCenter(ctk.CTkFrame):
     def __init__(self, parent, controller):
         super().__init__(parent, corner_radius=0, fg_color=COLORS["bg"])
         self.controller = controller
-        self.predictor = AdvancedRiskPredictor()
+        from logic.academic_cache import CACHE_KEY
+        self.predictor = AdvancedRiskPredictor(cache=(controller.shared_data.get('erp_config') or {}).get(CACHE_KEY))
         self.db = None
         
         self.slider_vars = {}
@@ -514,7 +515,8 @@ class RiskIntelligenceDashboard(ctk.CTkFrame):
     def __init__(self, parent, controller, student_data=None):
         super().__init__(parent, fg_color="#0a0a0a")
         self.controller = controller
-        self.predictor = AdvancedRiskPredictor()
+        from logic.academic_cache import CACHE_KEY
+        self.predictor = AdvancedRiskPredictor(cache=(controller.shared_data.get('erp_config') or {}).get(CACHE_KEY))
         self.raw_data = student_data
         self.db = DBHandler(self.controller.shared_data.get("erp_config")) if self.controller.shared_data.get("erp_config") else None
         
