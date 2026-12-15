@@ -29,6 +29,7 @@ FIELDS = {
         "col_attendance": ("col_att", NUMERIC, "attendance_percentage attendance_percent avg_attendance attendance_pct attendance"),
         "col_marks": ("col_marks", NUMERIC, "internal_marks avg_marks average_marks internal_score marks_percentage marks"),
         "col_cgpa": ("col_cgpa", NUMERIC, "cgpa cumulative_gpa cumulative_grade_point_average"),
+        "col_sgpa": ("col_sgpa", NUMERIC, "sgpa semester_gpa semester_grade_point_average term_gpa"),
         "col_backlogs": ("col_backlogs", NUMERIC, "backlog_count backlogs failed_subject_count failed_subjects arrears_count"),
         "col_tenth": ("col_tenth", NUMERIC, "tenth_percentage tenth_pct ssc_percentage 10th_percentage tenth ssc_marks"),
         "col_inter": ("col_inter", NUMERIC, "intermediate_percentage inter_percentage inter_pct hsc_percentage 12th_percentage inter"),

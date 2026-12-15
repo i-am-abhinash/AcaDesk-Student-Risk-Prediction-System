@@ -17,3 +17,6 @@ Run 49617440149 succeeded: 4,244 Portugal and 1,128 UK students (5,372 unique el
 ## Tree-based model comparison
 
 The external validation workflow compares balanced logistic regression (baseline), two regularized Random Forest configurations and two monotone XGBoost configurations. All use the same canonical feature and site splits. Choose model and decision threshold using only the two development institutions; the independent Spanish outcomes are used once after selection. The original Spanish importer assumed one ZIP; updated importer handles multiple CSV/ZIP/GZIP files and verifies the source license and required columns. Research output and a passing candidate artifact do not constitute a production release. The existing portable runtime only loads reviewed format-1 releases, so new model artifacts require a separate validated integration.
+
+
+The core academic feature contract is now separate from raw ERP compatibility fields; see docs/real-data-training.md. Portable cross-site models still have only completion ratio in common. The Spain importer preserves academic-year identifiers as strings and parses decimal commas instead of coercing years to numeric. Additional single-institution ablation cannot establish cross-institution accuracy.

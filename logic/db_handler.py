@@ -153,8 +153,9 @@ class DBHandler:
             "mid_exam_score": "col_mid_exam", "assignment_marks": "col_assign_marks",
             "consecutive_absences": "col_cons_abs", "leave_frequency": "col_leave_freq",
         }
+        academic.update(sgpa="col_sgpa",term_units_enrolled="col_term_units_enrolled",term_units_passed="col_term_units_passed",term_finalized="col_term_finalized")
         if not training:
-            academic.update(term_units_enrolled="col_term_units_enrolled",term_units_passed="col_term_units_passed",term_finalized="col_term_finalized")
+            academic["semester"]="col_semester"
         fields = [] if training else [( "s", key, output) for output,key in student.items()]
         fields += [("a",key,output) for output,key in academic.items()]
         from logic.schema_detector import quote_identifier
@@ -180,7 +181,7 @@ class DBHandler:
             row["registration_no"] = row["display_reg_no"] = row["id"]
             row["syear"] = row["year"] = str(row["year"])
             row["branch"] = str(row["branch"])
-            for k in ("avg_attendance","avg_marks","cgpa","tenth","inter","diploma","lab_performance","mid_exam_score","assignment_marks","term_units_enrolled","term_units_passed"):
+            for k in ("avg_attendance","avg_marks","cgpa","tenth","inter","diploma","lab_performance","mid_exam_score","assignment_marks","term_units_enrolled","term_units_passed","sgpa"):
                 if row.get(k) is not None:
                     row[k] = float(row[k])
             for k in ("backlogs","consecutive_absences","leave_frequency"):
@@ -300,7 +301,7 @@ class DBHandler:
             records=self._read(sql,params)
             for row in records:
                 for k in row:
-                    if k not in ("student_id","semester") and row[k] is not None:
+                    if k not in ("student_id","semester","term_finalized") and row[k] is not None:
                         row[k]=float(row[k])
             return scope,students,records
         finally:

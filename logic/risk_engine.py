@@ -78,69 +78,34 @@ class _RiskIntelligence:
         self.compute()
 
     def compute(self):
-        # 1. Base Score calculation (Internal Logic)
-        # We calculate "Risk Points" (0-100)
-        points = 0.0
-        contributions = {} # Domain -> Points +/-
-        
-        # Domain Weights
+        """Unvalidated advisory rules, only measured core features."""
+        from logic.risk_features import number,RANGES
+        mapping={
+            "Attendance":("avg_attendance",35 if self.is_first_year else 25,75,40),
+            "Internal Marks":("avg_marks",25 if self.is_first_year else 15,60,40),
+            "Mid Exam":("mid_exam_score",15 if self.is_first_year else 10,60,40),
+            "Attendance Change":("attendance_change",12,0,25),
+            "Internal Marks Change":("internal_marks_change",10,0,30)}
         if self.is_first_year:
-            weights = {"attendance": 25, "background": 20, "internals": 15, "mid": 15, "assign": 10, "lab": 10, "patterns": 5}
+            mapping.update({"10th Grade":("tenth",10,60,40),"Prior Education":("prior_higher_education",10,60,40)})
         else:
-            weights = {"cgpa": 25, "backlogs": 25, "attendance": 20, "internals": 10, "mid": 10, "assign": 5, "lab": 5}
-
-        # --- Attendance ---
-        att = self.f.get("attendance_pct") if self.f.get("attendance_pct") is not None else 85
-        if att < 65: p = 1.0
-        elif att < 75: p = 0.6
-        elif att < 85: p = 0.2
-        else: p = -0.3 # Protective
-        contributions["Attendance"] = p * weights.get("attendance", 20)
-
-        # --- CGPA ---
-        cgpa = self.f.get("cgpa") if self.f.get("cgpa") is not None else 7.5
-        if cgpa < 5.5: p = 1.0
-        elif cgpa < 6.5: p = 0.5
-        elif cgpa > 8.5: p = -0.5 # Protective
-        else: p = 0.0
-        contributions["CGPA"] = p * weights.get("cgpa", 25)
-
-        # --- Backlogs ---
-        bkl = self.f.get("backlog_count") if self.f.get("backlog_count") is not None else 0
-        if bkl >= 4: p = 1.0
-        elif bkl >= 2: p = 0.6
-        elif bkl == 1: p = 0.3
-        else: p = -0.2 # Protective
-        contributions["Backlogs"] = p * weights.get("backlogs", 25)
-
-        # --- Internals & Mid ---
-        mrk = self.f.get("internal_marks") if self.f.get("internal_marks") is not None else 75
-        mid = self.f.get("mid_exam_score") if self.f.get("mid_exam_score") is not None else 75
-        p_mrk = (75 - mrk) / 75 if mrk < 75 else (75 - mrk) / 150
-        p_mid = (75 - mid) / 75 if mid < 75 else (75 - mid) / 150
-        contributions["Internal Marks"] = p_mrk * weights.get("internals", 10)
-        contributions["Mid Exam"] = p_mid * weights.get("mid", 10)
-
-        # --- Trend Pattern Recognition ---
-        # Mock trend detection from marks/backlogs if history not provided
-        # In real logic, we use _calculate_trend
-        trend_val = 0.0
-        if bkl > 2: trend_val += 0.3 # Declining
-        if cgpa < 6.0: trend_val += 0.2
-        contributions["Academic Trend"] = trend_val * 15
-
-        # Final Score
-        self.risk_score = sum(contributions.values())
-        # Shift baseline so 0 is perfect, 100 is worst
-        # Base points might be negative if student is perfect
-        self.risk_score = max(0, min(100, self.risk_score + 15))
-        
-        # Categories
-        if self.risk_score > 60: self.level = "High"
-        elif self.risk_score > 30: self.level = "Medium"
-        else: self.level = "Low"
-        
-        self.contributions = {k: round(v, 1) for k, v in contributions.items() if abs(v) > 0.5}
+            mapping.update({"CGPA":("cgpa",20,6.5,4),"SGPA":("sgpa",20,6.5,4),
+                            "SGPA Change":("sgpa_change",12,0,3),"Pass Rate":("subject_pass_percentage",20,85,55)})
+        contributions={};total=0
+        for label,(key,weight,safe,span) in mapping.items():
+            val=number(self.f.get(key),RANGES[key])
+            if val is None:continue
+            total+=weight
+            contributions[label]=weight*max(0,min(1,(safe-val)/span))
+        if not self.is_first_year:
+            for label,key,weight,span in (("Backlogs","backlogs",30,4),("Backlog Growth","backlog_growth",15,3)):
+                val=number(self.f.get(key),RANGES[key])
+                if val is None:continue
+                total+=weight
+                contributions[label]=weight*max(0,min(1,val/span))
+        self.risk_score=round(100*sum(contributions.values())/total) if total else 50
+        self.level="High" if self.risk_score>=60 else ("Medium" if self.risk_score>=30 else "Low")
+        self.contributions={k:round(100*v/total,1) for k,v in contributions.items() if total and v>0}
 
 # ═══════════════════════════════════════════════════════════════
 #  SECTION 3 — PUBLIC API
@@ -175,7 +140,7 @@ class AdvancedRiskPredictor:
         directory=getattr(self.cache,"model_dir",None)
         from logic.portable_model import load_release
         portable=load_release()
-        return ["actual-outcome-v2",portable[1] if portable else None]+[(manifest(directory,c) or {}).get("sha256") for c in ("first_year","standard")]
+        return ["academic-core-v2",portable[1] if portable else None]+[(manifest(directory,c) or {}).get("sha256") for c in ("first_year","standard")]
 
     def analyze(self, student_row: dict[str, Any], year: Any = None) -> dict[str, Any]:
         if self.cache is None:
@@ -183,21 +148,29 @@ class AdvancedRiskPredictor:
         return self.cache.cached_prediction("individual",[student_row],self._version(),str(year),lambda:self._analyze_uncached(student_row,year))
 
     def _analyze_uncached(self, student_row, year=None):
-        from logic.academic_cache import FEATURES
+        from logic.risk_features import FIRST,STANDARD,derive,DERIVED
         features={}
         for logical,synonyms in FIELD_SYNONYMS.items():
             features[logical]=next((student_row[s] for s in synonyms if s in student_row and student_row[s] is not None),None)
         yr=str(year or student_row.get("year") or student_row.get("syear") or student_row.get("current_year") or "2")
         first=self._cohort(student_row,year)=="first_year"
-        aliases={"avg_attendance":"attendance_pct","avg_marks":"internal_marks","backlogs":"backlog_count","lab_performance":"lab_marks",
+        aliases={"avg_attendance":"attendance_pct","avg_marks":"internal_marks","backlogs":"backlog_count","sgpa":"semester_gpa",
                  "tenth":"tenth_percentage","inter":"inter_percentage"}
-        model_row={k:student_row.get(k) if student_row.get(k) is not None else features.get(aliases.get(k,k)) for k in FEATURES}
+        normalized=dict(student_row)
+        for k,v in aliases.items():
+            if normalized.get(k) is None:normalized[k]=features.get(v)
+        model_row=derive(normalized)
+        # Derived history is supplied by the validated local snapshot, not inferred.
+        if self.cache is not None and student_row.get("id") is not None and self.cache.get_student(student_row["id"])==student_row:
+            for k in DERIVED:model_row[k]=student_row.get(k)
+        approved_features=FIRST if first else STANDARD
         from logic.portable_model import load_release,predict
         portable=predict(student_row,load_release())
         approved=self._approved("first_year" if first else "standard")
         # Missing all core evidence is not a reliable prediction; flag for human review.
         if model_row["avg_attendance"] is None and model_row["avg_marks"] is None:
             approved=None
+        if approved and not set(approved[1]["features"])<=set(approved_features):approved=None
         if approved:
             import pandas as pd
             model,meta=approved
@@ -219,7 +192,7 @@ class AdvancedRiskPredictor:
             drivers={};protective={}
         else:
             # Explicitly label an untrained advisory heuristic. No invented model accuracy.
-            intel=_RiskIntelligence(features,first)
+            intel=_RiskIntelligence(model_row,first)
             score=int(intel.risk_score)
             level=intel.level
             if model_row["avg_attendance"] is None and model_row["avg_marks"] is None:

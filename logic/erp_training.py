@@ -32,7 +32,7 @@ def read_pairs(db,period_end_column,failed_subjects_column):
 
 def pair_records(rows):
     """Use next completed semester only. Reject ambiguous histories."""
-    from logic.academic_cache import FEATURES
+    from logic.risk_features import derive,MODEL_FEATURES
     if not rows:raise ValueError("No historical academic records")
     frame=pd.DataFrame(rows)
     if frame.student_key.isna().any():raise ValueError("Historical record missing student key")
@@ -51,9 +51,11 @@ def pair_records(rows):
             raise ValueError("Semester dates are not strictly chronological")
         identifier=hmac.new(secret,str(key).encode(),hashlib.sha256).hexdigest()
         rows=group.to_dict("records")
-        for earlier,later in zip(rows,rows[1:]):
+        # This extraction is administrator-attested finalized historical records.
+        for row in rows:row["term_finalized"]=1
+        for index,(earlier,later) in enumerate(zip(rows,rows[1:])):
             if later["semester"]!=earlier["semester"]+1 or pd.isna(later["actual_failed"]):continue
-            values={k:earlier.get(k) for k in FEATURES}
+            values=derive(earlier,rows[:index+1])
             values.update(student_key=identifier,observed_at=earlier["period_end"],outcome_at=later["period_end"],
                           study_year=(int(earlier["semester"])+1)//2,next_semester_failed_subjects=later["actual_failed"])
             output.append(values)

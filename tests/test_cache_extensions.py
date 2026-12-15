@@ -69,12 +69,12 @@ class CacheExtensions(unittest.TestCase):
         model=Mock()
         model.classes_=["Low","Medium","High"]
         model.predict_proba.return_value=[[0.2,0.3,0.5]]
-        with patch.object(predictor,"_approved",return_value=(model,{"features":["avg_attendance","tenth","inter"]})) as approved:
+        with patch.object(predictor,"_approved",return_value=(model,{"features":["avg_attendance","tenth","prior_higher_education"]})) as approved:
             report=predictor.analyze(cache.get_student("B"))
             row=model.predict_proba.call_args.args[0].iloc[0]
             self.assertEqual(row["avg_attendance"],60)
             self.assertEqual(row["tenth"],82)
-            self.assertEqual(row["inter"],80)
+            self.assertEqual(row["prior_higher_education"],80)
             self.assertEqual(report["source"],"historical_outcome_model")
             approved.assert_called_with("first_year")
             predictor.analyze(cache.get_student("B"))

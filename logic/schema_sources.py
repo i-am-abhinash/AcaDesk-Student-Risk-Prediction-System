@@ -8,7 +8,7 @@ from logic.schema_detector import FIELDS, normalize, quote_identifier as q, NUME
 
 PLAN_KEY = "col_source_plan"
 STATIC = {"col_tenth", "col_inter", "col_diploma", "col_email", "col_parent_email", "col_parent_phone"}
-TEMPORAL = {"col_att", "col_marks", "col_cgpa", "col_backlogs", "col_lab_perf", "col_mid_exam", "col_assign_marks", "col_cons_abs", "col_leave_freq"}
+TEMPORAL = {"col_att", "col_marks", "col_cgpa", "col_sgpa", "col_backlogs", "col_lab_perf", "col_mid_exam", "col_assign_marks", "col_cons_abs", "col_leave_freq"}
 SUPPORTED = STATIC | TEMPORAL | {"col_year"}
 SPECS = {spec[0]: spec for group in FIELDS.values() for spec in group.values()}
 

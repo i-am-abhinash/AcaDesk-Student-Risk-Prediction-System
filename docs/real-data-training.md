@@ -25,3 +25,7 @@ The legacy scanner now requires an administrator and accepted institution models
 ## Updated goal
 
 The institution-local training path is optional. See [portable-training.md](portable-training.md) for the general-purpose public-data path; do not confuse its different outcome with the historical failed-subject task.
+
+## Revised core feature contract (academic-core-v2)
+
+First year: attendance, internal marks, mid-exam marks, tenth-grade marks, prior higher education (intermediate OR diploma, when unambiguous), attendance change, internal marks change. Standard: attendance, CGPA, SGPA, backlogs, internal marks, mid-exam marks, SGPA change, attendance change, internal marks change, subject pass percentage, backlog growth. Four excluded fields are no longer accepted by the training contract or used by the main risk predictor; old optional ERP mappings remain for backwards-compatible reporting. Format-1 institution artifacts are rejected. Change is measured current minus previous consecutive finalized semester (percentage points, GPA points or count). Missing/ambiguous observations remain missing. No trends for unfinalized terms, first semester or missing prior period. Grade/attendance fields must already use percentages 0–100 and GPA 0–10. Prior qualifications are not guessed if both are populated. Historical dates must be finalized and reviewed. The CSV uses these canonical feature columns directly; optional unavailable fields may be omitted. The former 12-feature CSV is no longer accepted without migrating its headers. No synthetic training outcomes.

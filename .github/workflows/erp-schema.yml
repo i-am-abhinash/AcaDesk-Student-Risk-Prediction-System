@@ -10,6 +10,7 @@ on:
       - 'logic/snapshot_store.py'
       - 'logic/sync_scheduler.py'
       - 'logic/risk_engine.py'
+      - 'logic/risk_features.py'
       - 'logic/predictor.py'
       - 'logic/real_training.py'
       - 'logic/portable_model.py'

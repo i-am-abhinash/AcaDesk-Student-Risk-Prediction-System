@@ -13,12 +13,13 @@ def manifest(directory,cohort):
     if not directory:return None
     try:
         obj=json.loads((Path(directory)/f"{cohort}.json").read_text(encoding="utf-8"))
-        if obj.get("format")!=1 or obj.get("passed") is not True or obj.get("cohort")!=cohort or obj.get("target")!="next_semester_failed_subjects":
+        from logic.risk_features import FIRST,STANDARD,VERSION
+        if obj.get("feature_contract")!=VERSION or obj.get("format")!=2 or obj.get("passed") is not True or obj.get("cohort")!=cohort or obj.get("target")!="next_semester_failed_subjects":
             return None
         if not re.fullmatch("[0-9a-f]{64}",obj.get("sha256","")):
             return None
-        from logic.academic_cache import FEATURES
-        if not obj.get("features") or not set(obj["features"])<=set(FEATURES):return None
+        allowed=FIRST if cohort=="first_year" else STANDARD
+        if not obj.get("features") or not set(obj["features"])<=set(allowed):return None
         return obj
     except (OSError,ValueError,TypeError):
         return None

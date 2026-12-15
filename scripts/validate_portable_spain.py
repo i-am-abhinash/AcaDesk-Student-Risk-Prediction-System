@@ -58,7 +58,11 @@ def spain(local=None):
             frames.extend(read_file(name,download(url,250_000_000)))
     if not frames:raise ValueError("No compatible public semester credit records found")
     df=pd.concat(frames,ignore_index=True).dropna(subset=COLS)
-    for c in COLS[2:]:df[c]=pd.to_numeric(df[c],errors="coerce")
+    # Academic year can be text such as 2018/19; preserve it as an opaque key.
+    df["caca"]=df["caca"].astype(str).str.strip()
+    for c in COLS[3:]:
+        df[c]=pd.to_numeric(df[c].astype(str).str.strip().str.replace(",",".",regex=False),errors="coerce")
+    print("Numeric missing counts:",{c:int(df[c].isna().sum()) for c in COLS[3:]},flush=True)
     df=df.dropna(subset=COLS)
     print("Academic years available:",sorted(df.caca.unique().tolist()),flush=True)
     # Student-degree-year credit totals repeat per enrolled course.

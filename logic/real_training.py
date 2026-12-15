@@ -17,20 +17,18 @@ from sklearn.metrics import accuracy_score, balanced_accuracy_score, f1_score, p
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
-from logic.academic_cache import FEATURES, year_key
+from logic.risk_features import FIRST,STANDARD,MODEL_FEATURES,RANGES,VERSION
 LABELS=["Low","Medium","High"]
 TARGET="next_semester_failed_subjects"
-FIRST=["avg_attendance","avg_marks","tenth","inter","diploma","consecutive_absences","mid_exam_score","assignment_marks","lab_performance","leave_frequency"]
-STANDARD=list(FEATURES)
 META=["student_key","observed_at","outcome_at","study_year",TARGET]
 MIN_SUPPORT={"train":30,"validation":10,"test":10}
-FORMAT=1
+FORMAT=2
 
 def validate_records(data):
     required=set(META+["avg_attendance","avg_marks"])
     if required-set(data.columns):
         raise ValueError("Missing required columns: "+", ".join(sorted(required-set(data.columns))))
-    if set(data.columns)-set(META+STANDARD):
+    if set(data.columns)-set(META+list(MODEL_FEATURES)):
         raise ValueError("Unexpected columns. Export only pseudonymized keys, dates, features and actual outcomes.")
     data=data.copy()
     if data["student_key"].isna().any() or data["student_key"].astype(str).str.strip().eq("").any():
@@ -51,12 +49,12 @@ def validate_records(data):
             raise ValueError("Invalid integer field: "+col)
     if (~data.study_year.between(1,4)).any() or (~data[TARGET].between(0,50)).any():
         raise ValueError("Invalid year or actual failed subject count")
-    for col in STANDARD:
+    for col in MODEL_FEATURES:
         if col not in data: data[col]=np.nan
         data[col]=pd.to_numeric(data[col],errors="raise").astype(float)
-        cap=10 if col=="cgpa" else (365 if col in {"backlogs","consecutive_absences","leave_frequency"} else 100)
+        low,cap=RANGES[col]
         vals=data[col].dropna()
-        if not np.isfinite(vals).all() or not vals.between(0,cap).all():
+        if not np.isfinite(vals).all() or not vals.between(low,cap).all():
             raise ValueError("Invalid feature units or range: "+col)
     if data[["avg_attendance","avg_marks"]].notna().sum(axis=1).eq(0).any():
         raise ValueError("Each observation needs attendance or marks")
@@ -123,7 +121,7 @@ def train_cohort(data, cohort):
     baseline_score=metrics(test.label,baseline.predict(test[features]))
     heldout=metrics(test.label,model.predict(test[features]))
     passed=heldout["macro_f1"]>baseline_score["macro_f1"] and heldout["balanced_accuracy"]>=0.50 and heldout["high_recall"]>=0.60
-    report={"format":FORMAT,"cohort":cohort,"target":TARGET,"label_policy":{"Low":"0","Medium":"1","High":"2 or more"},
+    report={"format":FORMAT,"feature_contract":VERSION,"cohort":cohort,"target":TARGET,"label_policy":{"Low":"0","Medium":"1","High":"2 or more"},
         "features":features,"model":winner,"validation_candidates":scores,"test":heldout,"baseline":baseline_score,
         "passed":bool(passed),"cutoffs":cutoffs,"counts":{k:{"rows":len(v),"students":int(v.student_key.nunique())} for k,v in (("train",train),("validation",val),("test",test))},
         "excluded_rows":len(rows)-len(train)-len(val)-len(test),"trained_at":datetime.now(timezone.utc).isoformat()}

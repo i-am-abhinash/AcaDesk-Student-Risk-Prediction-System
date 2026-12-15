@@ -15,7 +15,8 @@ YEAR_NAMES = {"first year":"1","second year":"2","third year":"3","fourth year":
               "1st year":"1","2nd year":"2","3rd year":"3","4th year":"4"}
 FEATURES = ("avg_attendance","avg_marks","cgpa","backlogs","tenth","inter","diploma",
             "lab_performance","mid_exam_score","assignment_marks","consecutive_absences","leave_frequency")
-STUDENT_FIELDS = ("id","name","year","branch","email","parent_email","parent_phone","term_units_enrolled","term_units_passed","term_finalized")+FEATURES
+from logic.risk_features import RAW_EXTRA, DERIVED, derive
+STUDENT_FIELDS = ("id","name","year","branch","email","parent_email","parent_phone","semester")+RAW_EXTRA+FEATURES
 
 def year_key(value):
     text = str(value).strip().lower()
@@ -99,6 +100,9 @@ class AcademicCache:
         # Validate and prepare before replacing the previously usable snapshot.
         scoped = allowed_branches(branches,self.role,self.assignment)
         student_rows, record_rows, ids = [], [], set()
+        history_by_student={}
+        for record in records:
+            history_by_student.setdefault(str(record.get("student_id")),[]).append(record)
         for row in students:
             if str(row.get("branch")) not in scoped:
                 continue
@@ -108,13 +112,14 @@ class AcademicCache:
             payload = {key:row.get(key) for key in STUDENT_FIELDS}
             payload.update(id=sid,year=str(row["year"]),branch=str(row["branch"]),registration_no=sid,display_reg_no=sid,syear=str(row["year"]),
                            display_name=row.get("name"),branch_name=scoped[str(row["branch"])],current_year=str(row["year"]))
+            payload.update({k:v for k,v in derive(payload,history_by_student.get(sid,[])).items() if k in DERIVED})
             student_rows.append((sid,str(row["branch"]),year_key(row["year"]),encode(payload)))
         for i,row in enumerate(records):
             sid = str(row.get("student_id"))
             if sid not in ids:
                 continue
             semester = row.get("semester")
-            payload = {k:row.get(k) for k in FEATURES}
+            payload = {k:row.get(k) for k in FEATURES+RAW_EXTRA}
             record_rows.append((sid,i,int(semester) if semester is not None else None,encode(payload)))
         digest=hashlib.sha256(encode([sorted(scoped.items()),sorted(student_rows),sorted((sid,semester if semester is not None else -1,payload) for sid,_,semester,payload in record_rows)]).encode()).hexdigest()
         with self._lock:
