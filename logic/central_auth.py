@@ -2,6 +2,7 @@ import mysql.connector
 from logic.encryption import hash_password, encrypt_text, decrypt_text
 from logic.central_db_handler import CentralDBHandler
 from logic.config_manager import load_config
+from logic.schema_detector import MAPPING_KEYS, quote_identifier
 
 class CentralAuth:
     def __init__(self):
@@ -394,10 +395,18 @@ class CentralAuth:
             ))
             
             if mapping:
-                for k, v in mapping.items():
-                    if k.startswith('tbl_') or k.startswith('col_'):
-                        up_sql = f"UPDATE erp_configs SET {k}=%s WHERE college_name=%s"
-                        cursor.execute(up_sql, (v, college))
+                unknown = set(mapping) - MAPPING_KEYS
+                if unknown:
+                    raise ValueError("Unsupported ERP mapping fields: " + ", ".join(sorted(unknown)))
+                # Extend existing central configurations without losing previous data.
+                # DDL is performed before mapping updates; it requires central schema privileges.
+                cursor.execute("SHOW COLUMNS FROM erp_configs")
+                existing = {row[0] for row in cursor.fetchall()}
+                for k in sorted(MAPPING_KEYS - existing):
+                    cursor.execute(f"ALTER TABLE erp_configs ADD COLUMN {quote_identifier(k)} VARCHAR(100)")
+                for k in sorted(MAPPING_KEYS):
+                    up_sql = f"UPDATE erp_configs SET {quote_identifier(k)}=%s WHERE college_name=%s"
+                    cursor.execute(up_sql, (mapping.get(k) or "", college))
 
             conn.commit()
             return True
