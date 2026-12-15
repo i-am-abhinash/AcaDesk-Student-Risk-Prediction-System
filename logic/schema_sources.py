@@ -33,22 +33,27 @@ def _edges(detector, table):
         if len(links) != 1 or child == parent:
             continue
         f = links[0]
+        if f["ref_column"] != detector._unique_primary(parent):
+            continue
         if table == child:
-            yield [parent, f["column"], f["ref_column"]]
+            yield [parent, f["column"], f["ref_column"]], "lookup"
         if table == parent:
-            yield [child, f["ref_column"], f["column"]]
+            yield [child, f["ref_column"], f["column"]], "dependent"
 
 def _paths(detector, root, excluded, depth=2):
     def walk(table, path, seen):
         if len(path) == depth:
             return
-        for nxt, left, right in _edges(detector, table):
+        for edge, direction in _edges(detector, table):
+            nxt = edge[0]
             if nxt in seen or nxt in excluded:
                 continue
-            edge = [nxt,left,right]
             new = path+[edge]
             yield new
-            yield from walk(nxt,new,seen|{nxt})
+            # Never walk back down from a shared lookup (year, course, etc.)
+            # into an unrelated student or cohort record.
+            if direction == "dependent":
+                yield from walk(nxt,new,seen|{nxt})
     if root:
         yield from walk(root, [], {root})
 
@@ -90,6 +95,8 @@ def choices(detector, mapping, key):
     for root, table, excluded in roots:
         for path in _paths(detector,table,excluded):
             target = path[-1][0]
+            if key in TEMPORAL and not all(any(f["table"]==edge[0] and f["ref_table"]==(table if i==0 else path[i-1][0]) and f["column"]==edge[2] and f["ref_column"]==edge[1] for f in detector.foreign_keys) for i,edge in enumerate(path)):
+                continue
             # A lookup for year must use the exact mapped FK, not an unrelated year.
             if key == "col_year":
                 if len(path)!=1 or path[0][1]!=mapping.get("col_year"):

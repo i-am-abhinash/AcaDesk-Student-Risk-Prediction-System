@@ -54,6 +54,16 @@ class MultiSourceTests(unittest.TestCase):
     def test_stale_plan_rejected(self):
         d=split_fixture();m=flatten_mapping(d.detect_schema());d.foreign_keys=[f for f in d.foreign_keys if f["table"]!="AttendanceSummary"]
         self.assertTrue(d.validate_mapping(m))
+    def test_shared_lookup_does_not_leak_other_students(self):
+        d=split_fixture()
+        d.columns["OtherStudentEducation"]=[c("OtherID",key="PRI"),c("YearID"),c("TenthPercentage","float")]
+        d.tables.append("OtherStudentEducation")
+        d.foreign_keys.append(dict(table="OtherStudentEducation",column="YearID",ref_table="Years",ref_column="YearID"))
+        m=flatten_mapping(d.detect_schema())
+        self.assertEqual(parse_plan(m)["col_tenth"]["path"][0][0],"PriorEducation")
+        from logic.schema_sources import choices
+        self.assertFalse(any("OtherStudentEducation" in str(p) for _,p in choices(d,m,"col_tenth")))
+
     def test_duplicate_sources_need_review(self):
         d=split_fixture()
         d.columns["AttendanceOther"]=list(d.columns["AttendanceSummary"])
