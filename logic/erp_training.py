@@ -16,7 +16,9 @@ def read_pairs(db,period_end_column,failed_subjects_column):
         raise ValueError("Period end must be a verified date/datetime field on the academic record")
     if cols.get(failed_subjects_column) not in NUMERIC or failed_subjects_column==m.get("col_backlogs"):
         raise ValueError("Map actual newly failed subjects for that semester, not cumulative backlogs")
-    if failed_subjects_column in {m.get(k) for k in ("col_att","col_marks","col_cgpa","col_semester","col_record_id","col_student_join")}:
+    from logic.schema_detector import FIELDS
+    mapped={m.get(spec[0]) for spec in FIELDS["tbl_academic"].values()}
+    if failed_subjects_column in mapped:
         raise ValueError("Outcome column cannot be a mapped predictor or identifier")
     sql=(f"SELECT {db._column('s','col_student_pk')} AS student_key, {db._column('a','col_semester')} AS semester, "
          f"a.{q(period_end_column)} AS period_end, a.{q(failed_subjects_column)} AS actual_failed, {db._projection(training=True)} "
@@ -33,6 +35,7 @@ def pair_records(rows):
     from logic.academic_cache import FEATURES
     if not rows:raise ValueError("No historical academic records")
     frame=pd.DataFrame(rows)
+    if frame.student_key.isna().any():raise ValueError("Historical record missing student key")
     frame["semester"]=pd.to_numeric(frame.semester,errors="raise")
     if frame.semester.isna().any() or (frame.semester%1!=0).any() or not frame.semester.between(1,8).all():
         raise ValueError("Semester must be a sequential integer 1–8")

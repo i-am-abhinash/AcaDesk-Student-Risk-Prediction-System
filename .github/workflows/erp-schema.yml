@@ -15,6 +15,7 @@ on:
       - 'logic/model_registry.py'
       - 'logic/erp_training.py'
       - 'scripts/train_real_models.py'
+      - 'scripts/benchmark_public_students.py'
       - 'main.py'
       - 'ui/dashboard.py'
       - 'logic/central_auth.py'

@@ -1,0 +1,22 @@
+name: Public student research benchmark
+on:
+  push:
+    branches: ['fix/erp-schema-mapping']
+    paths: ['scripts/benchmark_public_students.py','logic/real_training.py','.github/workflows/public-student-benchmark.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      OMP_NUM_THREADS: '2'
+      OPENBLAS_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install pandas numpy scikit-learn
+      - run: python -m scripts.benchmark_public_students

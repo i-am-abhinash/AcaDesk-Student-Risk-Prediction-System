@@ -40,7 +40,7 @@ class CacheExtensions(unittest.TestCase):
             new=first.analyze(cache.get_student("A"))
             self.assertEqual(compute.call_count,2)
             self.assertGreater(new["score"],0)
-            with patch.object(first,"_model_version",return_value=("changed",)):
+            with patch.object(first,"_version",return_value=("changed",)):
                 first.analyze(cache.get_student("A"))
             self.assertEqual(compute.call_count,3)
 
@@ -65,16 +65,20 @@ class CacheExtensions(unittest.TestCase):
     def test_first_year_inputs_reach_model(self):
         cache=self.cache();cache.replace(*fixture())
         predictor=AdvancedRiskPredictor(cache=cache)
-        from logic.first_year_predictor import FirstYearPredictor
-        model=FirstYearPredictor()
-        with patch.object(model,"analyze_student",wraps=model.analyze_student) as analyze, patch.object(predictor,"_model",return_value=model):
+        from unittest.mock import Mock
+        model=Mock()
+        model.classes_=["Low","Medium","High"]
+        model.predict_proba.return_value=[[0.2,0.3,0.5]]
+        with patch.object(predictor,"_approved",return_value=(model,{"features":["avg_attendance","tenth","inter"]})) as approved:
+            report=predictor.analyze(cache.get_student("B"))
+            row=model.predict_proba.call_args.args[0].iloc[0]
+            self.assertEqual(row["avg_attendance"],60)
+            self.assertEqual(row["tenth"],82)
+            self.assertEqual(row["inter"],80)
+            self.assertEqual(report["source"],"historical_outcome_model")
+            approved.assert_called_with("first_year")
             predictor.analyze(cache.get_student("B"))
-            args=analyze.call_args.args[0]
-            self.assertEqual(args["attendance"],60)
-            self.assertEqual(args["tenth_percentage"],82)
-            self.assertEqual(args["intermediate_percentage"],80)
-            predictor.analyze(cache.get_student("B"))
-            self.assertEqual(analyze.call_count,1)
+            self.assertEqual(model.predict_proba.call_count,1)
 
     def test_encrypted_restart_and_role_isolation(self):
         with tempfile.TemporaryDirectory() as directory:

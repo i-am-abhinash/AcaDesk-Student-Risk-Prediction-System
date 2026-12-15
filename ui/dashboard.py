@@ -1191,7 +1191,7 @@ class AnalyticsPanel(ctk.CTkFrame):
             
         conf_pill = ctk.CTkFrame(metrics_f, fg_color="#222222", corner_radius=12, height=24)
         conf_pill.pack(side="left", padx=5)
-        ctk.CTkLabel(conf_pill, text=f"Conf: {report.get('confidence_score', 0)}%", font=("Arial", 11), text_color="#ccc").pack(padx=8, pady=2)
+        ctk.CTkLabel(conf_pill, text=("Unvalidated" if report.get("confidence_score") is None else f"Model estimate: {report['confidence_score']}%"), font=("Arial", 11), text_color="#ccc").pack(padx=8, pady=2)
         
         stat = self.note_stats.get(s['id'], {})
         st = stat.get('latest_status', 'NONE') if stat else 'NONE'
@@ -1323,7 +1323,7 @@ class AnalyticsPanel(ctk.CTkFrame):
 
         ctk.CTkLabel(left_panel, text=f"{report['score']}", font=("Roboto", 48, "bold"), text_color=r_color).pack(pady=(10, 2))
         ctk.CTkLabel(left_panel, text=f"{report['level'].upper()} RISK", font=FONTS["h3"], text_color=r_color).pack(pady=(0, 2))
-        ctk.CTkLabel(left_panel, text=f"Confidence: {report.get('confidence', 0)}%", font=FONTS["body"], text_color="gray").pack(pady=(0, 20))
+        ctk.CTkLabel(left_panel, text=f"Confidence: {report.get('confidence', 'Not validated')}", font=FONTS["body"], text_color="gray").pack(pady=(0, 20))
 
         ctk.CTkFrame(left_panel, height=1, fg_color=COLORS["border"]).pack(fill="x", padx=20, pady=10)
 

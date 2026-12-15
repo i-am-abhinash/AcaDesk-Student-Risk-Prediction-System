@@ -482,7 +482,7 @@ class InsightCenter(ctk.CTkFrame):
                             self.slider_vars[logical].set(float(val))
                         except: pass
             
-            base_report = self.predictor.analyze(target, year="2nd Year")
+            base_report = self.predictor.analyze(target)
             score = base_report.get("score", 0.0)
             self.student_data["base_score"] = score
             

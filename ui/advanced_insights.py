@@ -48,10 +48,17 @@ class AdvancedInsightsPanel(ctk.CTkFrame):
         from logic.model_registry import reports
         cache=(self.controller.shared_data.get("erp_config") or {}).get(CACHE_KEY)
         data=reports(getattr(cache,"model_dir",None))
+        self.after(0,self._render_verified,data)
+
+    def _render_verified(self,data):
+        for widget in self.scroll.winfo_children():widget.destroy()
+        ctk.CTkLabel(self.scroll,text="Verified model insights",font=FONTS["h2"]).pack(anchor="w",pady=10)
         if not data:
-            self.after(0,self._show_error,"No accepted model trained on actual historical outcomes. See Model Evaluation.")
-            return
-        self.after(0,self._show_error,"Verified held-out results are available in Model Evaluation. Current records are not relabeled to manufacture accuracy.")
+            ctk.CTkLabel(self.scroll,text="No accepted historical-outcome model. Screening is unvalidated.",wraplength=650).pack(pady=12)
+        for cohort,meta in data.items():
+            test=meta["test"]
+            ctk.CTkLabel(self.scroll,text=f"{cohort.replace('_',' ').title()}: held-out macro F1 {test['macro_f1']:.1%}, high-risk recall {test['high_recall']:.1%}",wraplength=650).pack(anchor="w",pady=10)
+        self._build_simulator(self.scroll) if hasattr(self,"_build_simulator") else None
 
     def _show_error(self, msg):
         if hasattr(self, 'loading_lbl') and self.loading_lbl.winfo_exists():

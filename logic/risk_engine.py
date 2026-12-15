@@ -91,7 +91,7 @@ class _RiskIntelligence:
             weights = {"cgpa": 25, "backlogs": 25, "attendance": 20, "internals": 10, "mid": 10, "assign": 5, "lab": 5}
 
         # --- Attendance ---
-        att = self.f.get("attendance_pct", 85) or 85
+        att = self.f.get("attendance_pct") if self.f.get("attendance_pct") is not None else 85
         if att < 65: p = 1.0
         elif att < 75: p = 0.6
         elif att < 85: p = 0.2
@@ -99,7 +99,7 @@ class _RiskIntelligence:
         contributions["Attendance"] = p * weights.get("attendance", 20)
 
         # --- CGPA ---
-        cgpa = self.f.get("cgpa", 7.5) or 7.5
+        cgpa = self.f.get("cgpa") if self.f.get("cgpa") is not None else 7.5
         if cgpa < 5.5: p = 1.0
         elif cgpa < 6.5: p = 0.5
         elif cgpa > 8.5: p = -0.5 # Protective
@@ -107,7 +107,7 @@ class _RiskIntelligence:
         contributions["CGPA"] = p * weights.get("cgpa", 25)
 
         # --- Backlogs ---
-        bkl = self.f.get("backlog_count", 0) or 0
+        bkl = self.f.get("backlog_count") if self.f.get("backlog_count") is not None else 0
         if bkl >= 4: p = 1.0
         elif bkl >= 2: p = 0.6
         elif bkl == 1: p = 0.3
@@ -115,8 +115,8 @@ class _RiskIntelligence:
         contributions["Backlogs"] = p * weights.get("backlogs", 25)
 
         # --- Internals & Mid ---
-        mrk = self.f.get("internal_marks", 75) or 75
-        mid = self.f.get("mid_exam_score", 75) or 75
+        mrk = self.f.get("internal_marks") if self.f.get("internal_marks") is not None else 75
+        mid = self.f.get("mid_exam_score") if self.f.get("mid_exam_score") is not None else 75
         p_mrk = (75 - mrk) / 75 if mrk < 75 else (75 - mrk) / 150
         p_mid = (75 - mid) / 75 if mid < 75 else (75 - mid) / 150
         contributions["Internal Marks"] = p_mrk * weights.get("internals", 10)
@@ -231,6 +231,8 @@ class AdvancedRiskPredictor:
             intel=_RiskIntelligence(features,first)
             score=int(intel.risk_score)
             level=intel.level
+            if model_row["avg_attendance"] is None and model_row["avg_marks"] is None:
+                score,level=50,"Medium"
             confidence="Not validated"
             confidence_score=None
             explanation="Provisional rule-based screening only; no accepted historical-outcome model or insufficient current inputs. Requires faculty review."
