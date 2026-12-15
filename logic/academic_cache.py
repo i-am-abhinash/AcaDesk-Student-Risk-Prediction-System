@@ -51,6 +51,7 @@ class AcademicCache:
         self._generation = 0
         self._digest = None
         self.store = None
+        self.model_dir = None
         self.persistence_error = ""
         self.restored = False
         self._conn = sqlite3.connect(":memory:",check_same_thread=False)

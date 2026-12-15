@@ -175,6 +175,8 @@ class RiskAnalysisApp(ctk.CTk):
         assignment = self.shared_data.get("assigned_branch") or self.shared_data.get("assigned_department")
         session = AcademicCache(config,role,assignment)
         college=self.shared_data.get("college_name")
+        from logic.model_registry import institution_model_directory
+        session.model_dir=institution_model_directory(config,college)
         username=self.shared_data.get("username")
         prior_pending = getattr(self,"_pending_academic_session",None)
         if prior_pending: prior_pending.close()

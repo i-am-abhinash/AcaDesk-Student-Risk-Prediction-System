@@ -173,110 +173,77 @@ class AdvancedRiskPredictor:
                 self._models[name]=saved
             return saved[1]
 
+    def _approved(self,cohort):
+        from logic.model_registry import manifest,load_model
+        directory=getattr(self.cache,"model_dir",None)
+        meta=manifest(directory,cohort)
+        version=meta["sha256"] if meta else None
+        with self._model_lock:
+            stored=self._models.get(cohort)
+            if stored is None or stored[0]!=version:
+                stored=(version,load_model(directory,cohort,meta) if meta else None)
+                self._models[cohort]=stored
+            return stored[1]
+
+    @staticmethod
+    def _cohort(row,year=None):
+        from logic.academic_cache import year_key
+        return "first_year" if year_key(year or row.get("year") or row.get("syear") or row.get("current_year") or "2")=="1" else "standard"
+
+    def _version(self):
+        from logic.model_registry import manifest
+        directory=getattr(self.cache,"model_dir",None)
+        return ["actual-outcome-v1"]+[(manifest(directory,c) or {}).get("sha256") for c in ("first_year","standard")]
+
     def analyze(self, student_row: dict[str, Any], year: Any = None) -> dict[str, Any]:
         if self.cache is None:
             return self._analyze_uncached(student_row,year)
-        return self.cache.cached_prediction("individual",[student_row],
-            ["risk-engine-cache-v1",self._model_version("first_year_model.pkl")],str(year),
-            lambda:self._analyze_uncached(student_row,year))
+        return self.cache.cached_prediction("individual",[student_row],self._version(),str(year),lambda:self._analyze_uncached(student_row,year))
 
-    def _analyze_uncached(self, student_row: dict[str, Any], year: Any = None) -> dict[str, Any]:
-        """Unified Intelligence Pipeline"""
-        
-        # 1. Feature Extraction
-        features = {}
-        for logical, synonyms in FIELD_SYNONYMS.items():
-            val = None
-            for s in synonyms:
-                if s in student_row:
-                    val = student_row[s]
-                    break
-            features[logical] = val
-
-        # 2. Intelligence Computation
-        yr_str = str(year or student_row.get("year") or student_row.get("syear") or student_row.get("current_year") or "2")
-        is_first = "1" in yr_str or "first" in yr_str.lower()
-        
-        if is_first:
-            from logic.first_year_predictor import FirstYearPredictor
-            fy_pred = self._model("first_year_model.pkl",FirstYearPredictor)
-            fy_inputs = dict(features,attendance=features.get("attendance_pct"),
-                tenth_percentage=student_row.get("tenth",features.get("tenth_percentage")),
-                intermediate_percentage=student_row.get("inter",features.get("inter_percentage")),
-                diploma_percentage=student_row.get("diploma",student_row.get("diploma_percentage")))
-            fy_report = fy_pred.analyze_student(fy_inputs)
-            
-            # 3. Format Response for First Year
-            score = fy_report["risk_score"]
-            level = fy_report["risk_category"]
-            
-            drivers = fy_report["shap_values"]
-            protective = {}
-            
-            reasoning = f"This student is a First-Year. Based on the specialized First-Year AI model (Random Forest), the risk level is {level} ({score}/100) with a confidence of {fy_report['confidence']}%. The primary factors influencing this prediction are: " + ", ".join([f"{k} ({v}%)" for k, v in drivers.items()])
-            
-            recommendations = [{"action": r, "reason": "First-Year Model Recommendation"} for r in fy_report["recommendations"]]
-            
-            trend = self._generate_trends(features, level)
-            
-            return {
-                "score": score,
-                "level": level,
-                "confidence": f"{fy_report['confidence']}%",
-                "drivers": drivers,
-                "protective": protective,
-                "explanation": reasoning,
-                "recommendations": recommendations,
-                "trends": trend,
-                "student_info": {
-                    "name": student_row.get("display_name", student_row.get("name", "Unknown")),
-                    "reg_no": student_row.get("display_reg_no", student_row.get("registration_no", "N/A")),
-                    "dept": student_row.get("dept", student_row.get("branch_name", "General")),
-                    "year": yr_str,
-                    "is_first_year": True
-                },
-                "contributions": drivers,
-                "status_badge": "AT RISK" if level == "High" else ("WATCHLIST" if level == "Medium" else "GOOD")
-            }
-
-        intel = _RiskIntelligence(features, is_first)
-        
-        # 3. Format Response
-        score = int(intel.risk_score)
-        level = intel.level
-        
-        # Split Contributions
-        drivers = {k: v for k, v in intel.contributions.items() if v > 0}
-        protective = {k: v for k, v in intel.contributions.items() if v < 0}
-        
-        # 4. Generate Reasoning (Natural Language)
-        reasoning = self._generate_reasoning(level, score, drivers, protective, features)
-        
-        # 5. Generate Recommendations
-        recommendations = self._generate_recommendations(drivers, features)
-
-        # 6. Trend Data
-        trend = self._generate_trends(features, level)
-
-        return {
-            "score": score,
-            "level": level,
-            "confidence": "91%" if len([v for v in features.values() if v is not None]) > 5 else "74%",
-            "drivers": drivers,
-            "protective": protective,
-            "explanation": reasoning,
-            "recommendations": recommendations,
-            "trends": trend,
-            "student_info": {
-                "name": student_row.get("display_name", student_row.get("name", "Unknown")),
-                "reg_no": student_row.get("display_reg_no", student_row.get("registration_no", "N/A")),
-                "dept": student_row.get("dept", "General"),
-                "year": yr_str
-            },
-            # Backward compatibility
-            "contributions": intel.contributions,
-            "status_badge": "AT RISK" if level == "High" else ("WATCHLIST" if level == "Medium" else "GOOD")
-        }
+    def _analyze_uncached(self, student_row, year=None):
+        from logic.academic_cache import FEATURES
+        features={}
+        for logical,synonyms in FIELD_SYNONYMS.items():
+            features[logical]=next((student_row[s] for s in synonyms if s in student_row and student_row[s] is not None),None)
+        yr=str(year or student_row.get("year") or student_row.get("syear") or student_row.get("current_year") or "2")
+        first=self._cohort(student_row,year)=="first_year"
+        aliases={"avg_attendance":"attendance_pct","avg_marks":"internal_marks","backlogs":"backlog_count","lab_performance":"lab_marks",
+                 "tenth":"tenth_percentage","inter":"inter_percentage"}
+        model_row={k:student_row.get(k) if student_row.get(k) is not None else features.get(aliases.get(k,k)) for k in FEATURES}
+        approved=self._approved("first_year" if first else "standard")
+        # Missing all core evidence is not a reliable prediction; flag for human review.
+        if model_row["avg_attendance"] is None and model_row["avg_marks"] is None:
+            approved=None
+        if approved:
+            import pandas as pd
+            model,meta=approved
+            frame=pd.DataFrame([{k:model_row.get(k) for k in meta["features"]}],columns=meta["features"]).astype(float)
+            probs={str(k):float(v) for k,v in zip(model.classes_,model.predict_proba(frame)[0])}
+            level=max(probs,key=probs.get)
+            score=round(100*(probs["High"]+0.5*probs["Medium"]))
+            confidence_score=round(100*probs[level])
+            confidence=f"{confidence_score}% model estimate (not calibrated)"
+            explanation=f"Forecast of next-semester failed subjects: {level}. Class probabilities are model estimates, not guaranteed outcomes."
+            source="historical_outcome_model"
+            drivers={};protective={}
+        else:
+            # Explicitly label an untrained advisory heuristic. No invented model accuracy.
+            intel=_RiskIntelligence(features,first)
+            score=int(intel.risk_score)
+            level=intel.level
+            confidence="Not validated"
+            confidence_score=None
+            explanation="Provisional rule-based screening only; no accepted historical-outcome model or insufficient current inputs. Requires faculty review."
+            source="unvalidated_heuristic"
+            drivers={k:v for k,v in intel.contributions.items() if v>0}
+            protective={k:v for k,v in intel.contributions.items() if v<0}
+        return {"score":score,"risk_score":score,"level":level,"risk_category":level,"confidence":confidence,
+                "confidence_score":confidence_score,"source":source,"drivers":drivers,"protective":protective,
+                "explanation":explanation,"recommendations":[{"action":"Faculty review and supportive follow-up","reason":"Review actual academic evidence; do not use prediction as an automatic decision."}],
+                "trends":{},"student_info":{"name":student_row.get("display_name",student_row.get("name","Unknown")),
+                "reg_no":student_row.get("display_reg_no",student_row.get("registration_no","N/A")),
+                "dept":student_row.get("branch_name",student_row.get("dept","General")),"year":yr,"is_first_year":first},
+                "contributions":dict(drivers,**protective),"status_badge":"AT RISK" if level=="High" else ("WATCHLIST" if level=="Medium" else "GOOD")}
 
     def simulate_intervention(self, student_row: dict[str, Any], interventions: list[dict]) -> dict:
         """
@@ -344,79 +311,21 @@ class AdvancedRiskPredictor:
             "risk": [20, 25, 40, 60] if level == "High" else [10, 15, 12, 15]
         }
 
-    def batch_analyze(self, students: list[dict]):
-        if self.cache is None:
-            return self._batch_uncached(students)
-        result=self.cache.cached_prediction("batch",students,
-            ["risk-engine-cache-v1",self._model_version("first_year_model.pkl"),self._model_version("synapse_model.pkl")],None,
-            lambda:self._batch_uncached(students))
+    def batch_analyze(self,students):
+        if self.cache is None:return self._batch_uncached(students)
+        result=self.cache.cached_prediction("batch",students,self._version(),None,lambda:self._batch_uncached(students))
         return tuple(result)
 
-    def _batch_uncached(self, students: list[dict]):
-        standard_students = []
-        first_year_students = []
-        for s in students:
-            yr_str = str(s.get("year") or s.get("syear") or s.get("current_year") or "2").lower()
-            if "1" in yr_str or "first" in yr_str:
-                first_year_students.append(s)
-            else:
-                standard_students.append(s)
-                
-        global_stats = {"High": 0, "Medium": 0, "Low": 0}
-        branch_stats = {}
-        
-        if standard_students:
-            from logic.predictor import RiskPredictor
-            rp = self._model("synapse_model.pkl",RiskPredictor)
-            g_std, b_std = rp.batch_analyze(standard_students)
-            for k in global_stats: global_stats[k] += g_std.get(k, 0)
-            for b, stats in b_std.items():
-                if b not in branch_stats: branch_stats[b] = {"High": 0, "Medium": 0, "Low": 0}
-                for k in branch_stats[b]: branch_stats[b][k] += stats.get(k, 0)
-                
-        if first_year_students:
-            from logic.first_year_predictor import FirstYearPredictor
-            fp = self._model("first_year_model.pkl",FirstYearPredictor)
-            g_fy, b_fy = fp.batch_analyze(first_year_students)
-            for k in global_stats: global_stats[k] += g_fy.get(k, 0)
-            for b, stats in b_fy.items():
-                if b not in branch_stats: branch_stats[b] = {"High": 0, "Medium": 0, "Low": 0}
-                for k in branch_stats[b]: branch_stats[b][k] += stats.get(k, 0)
-                
-        return global_stats, branch_stats
+    def _batch_uncached(self,students):
+        # Same prediction path for the dashboard and individual analysis.
+        global_stats={"High":0,"Medium":0,"Low":0};branch_stats={}
+        for row in students:
+            report=self.analyze(row)
+            level=report["level"];branch=str(row.get("branch","Unknown"))
+            global_stats[level]+=1
+            branch_stats.setdefault(branch,{"High":0,"Medium":0,"Low":0})[level]+=1
+        return global_stats,branch_stats
 
-    def get_model_evaluation_metrics(self) -> dict:
-        """
-        Returns model performance metrics and feature importances for the Model Evaluation Dashboard.
-        These are standard representation values reflecting the trained Multi-Domain SHAP model.
-        """
-        return {
-            "accuracy": 92.4,
-            "precision": 90.8,
-            "recall": 93.1,
-            "f1_score": 91.9,
-            "roc_auc": 0.95,
-            "confusion_matrix": {
-                "Low": {"True": 840, "False": 21},
-                "Medium": {"True": 315, "False": 45},
-                "High": {"True": 180, "False": 12}
-            },
-            "feature_importance": {
-                "Attendance": 28.5,
-                "Backlogs": 22.0,
-                "CGPA": 18.5,
-                "Internal Marks": 12.0,
-                "Mid Exam": 9.5,
-                "Assignments": 5.0,
-                "Lab Performance": 3.0,
-                "Consecutive Absences": 1.5
-            },
-            "training_info": {
-                "Model Type": "Weighted Multi-Domain SHAP Ensemble",
-                "Training Samples": "12,450 student records",
-                "Features Used": "11 Primary Indicators",
-                "Last Training Date": "2026-05-15",
-                "Model Version": "AcaDesk SR-V3.2"
-            }
-        }
-
+    def get_model_evaluation_metrics(self):
+        from logic.model_registry import reports
+        return reports(getattr(self.cache,"model_dir",None))

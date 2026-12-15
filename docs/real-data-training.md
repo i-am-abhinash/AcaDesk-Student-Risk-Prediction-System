@@ -1,0 +1,17 @@
+# Real student outcome training
+
+Run on an authorized institution computer only. Never upload student records or the locally trained artifacts to public GitHub. The production model directory is specific to the institution and saved ERP mapping; legacy global synthetic models are not used by the main AdvancedRiskPredictor.
+
+Install: python -m pip install pandas numpy scikit-learn joblib mysql-connector-python cryptography
+
+CSV: python -m scripts.train_real_models --csv "C:/private/verified_history.csv" --confirm-real-data
+
+ERP: python -m scripts.train_real_models --erp --period-end-column YOUR_FINALIZED_SEMESTER_DATE --failed-subjects-column YOUR_ACTUAL_NEW_FAILURES_COLUMN --confirm-real-data
+
+The tool prompts for administrator credentials and reads the saved ERP mapping. ERP mode requires finalized academic records with strictly sequential semester numbers 1–8, reliable completion dates, and actual newly failed subject counts (not cumulative backlogs). Confirm that every predictor was available at its recorded observation date; if the ERP overwrites historical measures or stores repeated semesters, use a reviewed CSV instead. Missing future outcomes and non-consecutive pairs are excluded; no outcome is invented.
+
+CSV metadata: student_key (pseudonym stable across periods), observed_at, outcome_at, study_year, next_semester_failed_subjects. Features: avg_attendance, avg_marks, cgpa, backlogs, tenth, inter, diploma, lab_performance, mid_exam_score, assignment_marks, consecutive_absences, leave_frequency. Percentages 0–100, CGPA 0–10. Do not include names, contact details, protected demographics or registration numbers. Missing optional features may be blank. The target is 0 failures = Low, 1 = Medium, 2+ = High (provisional policy; obtain institutional approval). First-year and standard models train separately. Future results must already be finalized.
+
+Chronological student-disjoint train/validation/test; embargo outcomes completed after the next split begins. Minimum independent student support per risk class: 30 training, 10 validation, 10 test. Model selection on validation macro F1; test metrics measured once on the chosen model. Candidates: balanced logistic regression, random forest, gradient boosting. Missing-value imputation inside pipeline. Promotion requires beating majority baseline macro F1, balanced accuracy >= 0.50 and high-risk recall >= 0.60. These are initial engineering safeguards, not proof of deployment suitability. A rejected model does not replace a previous accepted one. Accuracy, balanced accuracy, macro F1, high recall and confusion matrix are shown from held-out results. Models do not estimate dropout or suitability for disciplinary decisions. Use supportive review only. The cache version incorporates accepted model digests.
+
+No actual college data is available in the repository. No college accuracy has been established. This tool cannot verify source provenance itself; administrator attestation and independent institutional review are required. Production data and models remain local. Models should be periodically retrained after new finalized outcomes and evaluated across cohorts/departments; no unsupervised self-training on predictions.
