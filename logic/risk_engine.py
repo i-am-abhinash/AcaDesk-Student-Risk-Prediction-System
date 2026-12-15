@@ -15,7 +15,6 @@ Guarantees:
 from __future__ import annotations
 import math
 import random
-import os
 import threading
 from typing import Any
 
@@ -154,25 +153,6 @@ class AdvancedRiskPredictor:
         self._models = {}
         self._model_lock = threading.RLock()
 
-    @staticmethod
-    def _model_version(name):
-        for path in (name,os.path.join("..",name)):
-            try:
-                stat=os.stat(path)
-                return (os.path.abspath(path),stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
-            except OSError:
-                continue
-        return (name,"missing")
-
-    def _model(self, name, factory):
-        version=self._model_version(name)
-        with self._model_lock:
-            saved=self._models.get(name)
-            if saved is None or saved[0]!=version:
-                saved=(version,factory())
-                self._models[name]=saved
-            return saved[1]
-
     def _approved(self,cohort):
         from logic.model_registry import manifest,load_model
         directory=getattr(self.cache,"model_dir",None)
@@ -298,20 +278,6 @@ class AdvancedRiskPredictor:
         if not recs:
             recs.append({"action": "General Monitoring", "reason": "Maintain current academic engagement."})
         return recs
-
-    def _generate_trends(self, f, level) -> dict:
-        # Mocking trends for the UI charts
-        base = f.get("internal_marks") or 70
-        def gen(b, l):
-            if l == "High": return [b+10, b+5, b, b-5]
-            if l == "Low": return [b-5, b-2, b, b+2]
-            return [b+2, b-2, b+1, b]
-        
-        return {
-            "academic": gen(base, level),
-            "attendance": gen(f.get("attendance_pct") if f.get("attendance_pct") is not None else 80, level),
-            "risk": [20, 25, 40, 60] if level == "High" else [10, 15, 12, 15]
-        }
 
     def batch_analyze(self,students):
         if self.cache is None:return self._batch_uncached(students)

@@ -58,7 +58,8 @@ class AdvancedInsightsPanel(ctk.CTkFrame):
         for cohort,meta in data.items():
             test=meta["test"]
             ctk.CTkLabel(self.scroll,text=f"{cohort.replace('_',' ').title()}: held-out macro F1 {test['macro_f1']:.1%}, high-risk recall {test['high_recall']:.1%}",wraplength=650).pack(anchor="w",pady=10)
-        self._build_simulator(self.scroll) if hasattr(self,"_build_simulator") else None
+        self.metrics_data={"importances":[]}
+        self._render_dashboard()
 
     def _show_error(self, msg):
         if hasattr(self, 'loading_lbl') and self.loading_lbl.winfo_exists():
@@ -137,7 +138,9 @@ class AdvancedInsightsPanel(ctk.CTkFrame):
         }
         
         def trigger_calc(*args):
-            from logic.predictor import RiskPredictor
+            from logic.risk_engine import AdvancedRiskPredictor
+            from logic.academic_cache import CACHE_KEY
+            session=(self.controller.shared_data.get("erp_config") or {}).get(CACHE_KEY)
             features = {
                 "attendance": vars_dict["attendance"].get(),
                 "cgpa": vars_dict["cgpa"].get() / 10.0,
@@ -150,7 +153,8 @@ class AdvancedInsightsPanel(ctk.CTkFrame):
                 "consecutive_absences": vars_dict["consecutive_absences"].get(),
                 "leave_frequency": vars_dict["leave_frequency"].get()
             }
-            res = RiskPredictor().analyze_student(features, 7)
+            features.update(avg_attendance=features["attendance"],tenth=features["tenth_percentage"],inter=features["intermediate_percentage"],diploma=features["diploma_percentage"],year=2)
+            res = AdvancedRiskPredictor(cache=session).analyze(features)
             
             level = res['level']
             if level == "High":
@@ -163,7 +167,7 @@ class AdvancedInsightsPanel(ctk.CTkFrame):
                 l_col = "#00E676"
                 bg_glow = "#002411"
                 
-            risk_disp.configure(text=f"{level}\nRISK", text_color=l_col)
+            risk_disp.configure(text=f"{level}\nRISK\n{'Unvalidated screening' if res.get('source')=='unvalidated_heuristic' else 'Model estimate'}", text_color=l_col)
             results_f.configure(border_color=l_col, fg_color=bg_glow)
             
         # UI Sliders mapping
