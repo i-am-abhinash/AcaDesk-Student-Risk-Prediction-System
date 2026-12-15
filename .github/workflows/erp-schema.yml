@@ -8,6 +8,7 @@ on:
       - 'logic/db_handler.py'
       - 'logic/academic_cache.py'
       - 'logic/snapshot_store.py'
+      - 'logic/sync_scheduler.py'
       - 'logic/risk_engine.py'
       - 'logic/predictor.py'
       - 'main.py'

@@ -1912,15 +1912,23 @@ class DashboardScreen(ctk.CTkFrame):
 
     def schedule_academic_refresh(self):
         from logic.academic_cache import CACHE_KEY
+        from logic.sync_scheduler import SyncScheduler
         session=(self.controller.shared_data.get("erp_config") or {}).get(CACHE_KEY)
-        if not session or session.closed or getattr(self,"_sync_timer",None): return
-        def tick():
-            self._sync_timer=None
+        if not session or session.closed:
+            return
+        if getattr(self,"_sync_scheduler",None):
+            self._sync_scheduler.start(immediate=session.restored)
+            return
+        def active():
             current=(self.controller.shared_data.get("erp_config") or {}).get(CACHE_KEY)
-            if current is not session or session.closed: return
-            self.refresh_academic_data(automatic=True)
-            self._sync_timer=self.after(300000,tick)
-        self._sync_timer=self.after(1000 if session.restored else 300000,tick)
+            return current is session and not session.closed
+        self._sync_scheduler=SyncScheduler(self.after,self.after_cancel,active,lambda:self.refresh_academic_data(automatic=True))
+        self._sync_scheduler.start(immediate=session.restored)
+
+    def cancel_academic_refresh(self):
+        if getattr(self,"_sync_scheduler",None):
+            self._sync_scheduler.stop()
+            self._sync_scheduler=None
 
     def refresh_academic_data(self, automatic=False):
         import queue
@@ -2055,7 +2063,7 @@ class DashboardScreen(ctk.CTkFrame):
             at = att_v.get()
             mk = mrk_v.get()
             bk = bkl_v.get()
-            res = self.ai.analyze({"attendance_pct": at, "internal_marks": mk, "backlog_count": bk, "year": 2})
+            res = self.analytics.ai.analyze({"attendance_pct": at, "internal_marks": mk, "backlog_count": bk, "year": 2})
             
             level = res['level']
             action = res['action']

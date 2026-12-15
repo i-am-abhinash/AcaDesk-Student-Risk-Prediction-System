@@ -47,6 +47,7 @@ class AcademicCache:
         self._lock = threading.RLock()
         self._refresh_lock = threading.Lock()
         self._prediction_lock = threading.RLock()
+        self._store_lock = threading.RLock()
         self._generation = 0
         self._digest = None
         self.store = None
@@ -163,24 +164,28 @@ class AcademicCache:
                 return False
 
     def _persist(self):
-        with self._lock:
-            if self.closed or not self.store or not self.ready:
-                return
+        # Do not block view reads on encryption or filesystem writes.
+        with self._store_lock:
             try:
-                branches=self.get_branch_map()
-                students=self.get_all_students()
-                records=[]
-                for sid,semester,payload in self._read("SELECT student_id,semester,payload FROM records ORDER BY student_id,sequence"):
-                    row=json.loads(payload)
-                    row.update(student_id=sid,semester=semester)
-                    records.append(row)
-                self.store.save(branches,students,records,self.updated_at.timestamp())
+                with self._lock:
+                    if self.closed or not self.store or not self.ready:
+                        return
+                    store=self.store
+                    branches=self.get_branch_map()
+                    students=self.get_all_students()
+                    records=[]
+                    for sid,semester,payload in self._read("SELECT student_id,semester,payload FROM records ORDER BY student_id,sequence"):
+                        row=json.loads(payload)
+                        row.update(student_id=sid,semester=semester)
+                        records.append(row)
+                    stamp=self.updated_at.timestamp()
+                store.save(branches,students,records,stamp)
                 self.persistence_error=""
             except Exception as exc:
                 self.persistence_error=f"Encrypted snapshot save failed: {type(exc).__name__}"
 
     def disable_persistence(self):
-        with self._lock:
+        with self._store_lock, self._lock:
             if self.store:
                 try:
                     self.store.delete()
@@ -198,7 +203,9 @@ class AcademicCache:
         """Cache genuine, unmodified snapshot rows only; simulation stays uncached."""
         with self._prediction_lock:
             with self._lock:
-                if self.closed or not self.ready or not rows or not self._matches(rows):
+                if self.closed:
+                    raise RuntimeError('Academic session has ended.')
+                if not self.ready or not rows or not self._matches(rows):
                     generation=None
                 else:
                     generation=self._generation
@@ -255,7 +262,7 @@ class AcademicCache:
         return result
 
     def close(self):
-        with self._lock:
+        with self._store_lock, self._lock:
             if not self.closed:
                 self.closed=True
                 self.ready=False

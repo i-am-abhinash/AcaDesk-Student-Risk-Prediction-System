@@ -144,6 +144,8 @@ class RiskAnalysisApp(ctk.CTk):
 
     def end_academic_session(self):
         from logic.academic_cache import CACHE_KEY
+        dashboard=getattr(self,'frames',{}).get('DashboardScreen')
+        if dashboard: dashboard.cancel_academic_refresh()
         pending = getattr(self,"_pending_academic_session",None)
         if pending:
             pending.close()
