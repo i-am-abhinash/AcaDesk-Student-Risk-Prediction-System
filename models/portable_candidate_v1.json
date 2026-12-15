@@ -1,0 +1,80 @@
+{
+  "coefficient": -1.58803219387558,
+  "feature": "previous_registered_unit_completion_ratio",
+  "format": 1,
+  "intercept": 1.0373092635451728,
+  "limitations": [
+    "UCI first-to-second semester; OULAD same-month presentations one year apart; not a fixed horizon.",
+    "Only students with both periods observed. Not dropout prediction.",
+    "Course/unit completion rates are not marks, GPA, or cumulative backlogs.",
+    "No stage-specific validation in OULAD. Scores are class-balanced, uncalibrated estimates.",
+    "Leave-one-institution-out evaluates the training procedure, not the refit artifact at a third institution."
+  ],
+  "model": "balanced_logistic",
+  "passed": false,
+  "source_counts": {
+    "Portugal_IPP": 4244,
+    "UK_OpenUniversity": 1128
+  },
+  "sources": [
+    "UCI 697 Realinho et al. DOI 10.24432/C5MC89 (CC BY 4.0)",
+    "OULAD Kuzilek et al. DOI 10.1038/sdata.2017.171 (CC BY 4.0)"
+  ],
+  "target": "any_registered_unit_not_passed_in_next_observed_period",
+  "training_students": 5372,
+  "transfer_tests": [
+    {
+      "accuracy": 0.5951932139491046,
+      "balanced_accuracy": 0.6749434376403689,
+      "baseline_accuracy": 0.6255890669180019,
+      "baseline_macro_f1": 0.38483838237425716,
+      "confusion_matrix": [
+        [
+          1577,
+          12
+        ],
+        [
+          1706,
+          949
+        ]
+      ],
+      "held_out": "Portugal_IPP",
+      "incomplete_recall": 0.3574387947269303,
+      "macro_f1": 0.586131061365651,
+      "passed": false,
+      "positive": 2655,
+      "roc_auc": 0.8522677684030631,
+      "test_students": 4244,
+      "training_sites": [
+        "UK_OpenUniversity"
+      ]
+    },
+    {
+      "accuracy": 0.6054964539007093,
+      "balanced_accuracy": 0.6083150569015836,
+      "baseline_accuracy": 0.649822695035461,
+      "baseline_macro_f1": 0.3938742611499194,
+      "confusion_matrix": [
+        [
+          244,
+          151
+        ],
+        [
+          294,
+          439
+        ]
+      ],
+      "held_out": "UK_OpenUniversity",
+      "incomplete_recall": 0.5989085948158254,
+      "macro_f1": 0.5933435896688078,
+      "passed": true,
+      "positive": 733,
+      "roc_auc": 0.6080542939540987,
+      "test_students": 1128,
+      "training_sites": [
+        "Portugal_IPP"
+      ]
+    }
+  ],
+  "run_id": 49617440149
+}

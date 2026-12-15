@@ -1191,7 +1191,7 @@ class AnalyticsPanel(ctk.CTkFrame):
             
         conf_pill = ctk.CTkFrame(metrics_f, fg_color="#222222", corner_radius=12, height=24)
         conf_pill.pack(side="left", padx=5)
-        ctk.CTkLabel(conf_pill, text=("Unvalidated" if report.get("confidence_score") is None else f"Model estimate: {report['confidence_score']}%"), font=("Arial", 11), text_color="#ccc").pack(padx=8, pady=2)
+        ctk.CTkLabel(conf_pill, text=("Public-data estimate" if report.get("source")=="portable_progression_model" else ("Unvalidated" if report.get("confidence_score") is None else f"Model estimate: {report['confidence_score']}%")), font=("Arial", 11), text_color="#ccc").pack(padx=8, pady=2)
         
         stat = self.note_stats.get(s['id'], {})
         st = stat.get('latest_status', 'NONE') if stat else 'NONE'

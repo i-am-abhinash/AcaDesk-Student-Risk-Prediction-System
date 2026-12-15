@@ -1,0 +1,26 @@
+name: Portable model external institution test
+on:
+  push:
+    branches: ['fix/erp-schema-mapping']
+    paths: ['scripts/validate_portable_spain.py','.github/workflows/portable-external.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      OPENBLAS_NUM_THREADS: '2'
+      OMP_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install pandas numpy scikit-learn
+      - run: python -m scripts.validate_portable_spain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable-external-aggregate
+          path: portable_external_candidate.json
