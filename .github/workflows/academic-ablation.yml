@@ -1,0 +1,26 @@
+name: Real academic feature ablation
+on:
+  push:
+    branches: ['fix/erp-schema-mapping']
+    paths: ['scripts/ablate_academic_features.py','.github/workflows/academic-ablation.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ablation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      OPENBLAS_NUM_THREADS: '2'
+      OMP_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install pandas numpy scikit-learn xgboost-cpu
+      - run: python -m scripts.ablate_academic_features
+      - uses: actions/upload-artifact@v4
+        with:
+          name: academic-feature-ablation
+          path: academic_ablation.json
