@@ -99,7 +99,7 @@ def candidates():
 
 def fit(factory,data):
     counts=data.groupby(["institution","y"]).y.transform("size")
-    weight=(1/counts).to_numpy()
+    weight=(1/counts).to_numpy(copy=True)
     weight/=weight.mean()
     return factory().fit(data[["x"]],data.y,sample_weight=weight)
 
