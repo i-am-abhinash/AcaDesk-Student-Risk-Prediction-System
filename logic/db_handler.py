@@ -94,6 +94,22 @@ class DBHandler:
         problems = self.detector.validate_mapping(self.mapping)
         return (False, "\n".join(problems)) if problems else (True, "Valid")
 
+    def validate_join_data(self):
+        """Check that populated child tables have at least one linked parent.
+        Read only a constant; never expose unrelated columns in setup previews.
+        """
+        self._require_mapping()
+        for child, parent, fk, pk in (
+            ("tbl_academic","tbl_student","col_student_join","col_student_pk"),
+            ("tbl_student","tbl_branch","col_branch_join","col_branch_pk"),
+        ):
+            ct, pt = self._table(child), self._table(parent)
+            fk_col, pk_col = self._column("c",fk), self._column("p",pk)
+            has_rows = self._read(f"SELECT 1 AS present FROM {ct} c WHERE {fk_col} IS NOT NULL LIMIT 1")
+            if has_rows and not self._read(f"SELECT 1 AS present FROM {ct} c JOIN {pt} p ON {fk_col} = {pk_col} LIMIT 1"):
+                raise ValueError(f"{child}: no matching records in {parent}; check join columns.")
+        return True
+
     def _require_mapping(self):
         valid, message = self.validate_tables()
         if not valid:
@@ -122,7 +138,8 @@ class DBHandler:
         }
         fields = [] if training else [( "s", key, output) for output,key in student.items()]
         fields += [("a",key,output) for output,key in academic.items()]
-        return ", ".join(f"{self._column(alias,key)} AS {output}" if self.mapping.get(key) else f"NULL AS {output}" for alias,key,output in fields)
+        from logic.schema_detector import quote_identifier
+        return ", ".join(f"{self._column(alias,key)} AS {quote_identifier(output)}" if self.mapping.get(key) else f"NULL AS {quote_identifier(output)}" for alias,key,output in fields)
 
     def _latest_join(self):
         s, a = self._table("tbl_student"), self._table("tbl_academic")
@@ -196,7 +213,8 @@ class DBHandler:
         try:
             self._require_mapping()
             sql = f"SELECT {self._projection(training=True)} FROM {self._table('tbl_academic')} a JOIN {self._table('tbl_student')} s ON {self._column('a','col_student_join')} = {self._column('s','col_student_pk')}"
-            return self._read(sql)
+            rows = self._read(sql)
+            return [{key: float(value) if value is not None else None for key,value in row.items()} for row in rows]
         except Exception as exc:
             self.last_error = str(exc)
             print(f"Fetch training data error: {exc}")

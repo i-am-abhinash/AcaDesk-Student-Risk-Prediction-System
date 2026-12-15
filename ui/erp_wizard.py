@@ -211,6 +211,7 @@ class ERPWizard(ctk.CTkFrame):
                 ok, message = db.validate_tables()
                 if not ok:
                     raise ValueError(message)
+                db.validate_join_data()
                 # Exercise exactly the mapped production projection without importing rows.
                 db._read(f"SELECT {db._projection()} {db._latest_join()} LIMIT 0")
                 db._read(f"SELECT {db._column('b','col_branch_pk')}, {db._column('b','col_branch_name')} FROM {db._table('tbl_branch')} b LIMIT 0")

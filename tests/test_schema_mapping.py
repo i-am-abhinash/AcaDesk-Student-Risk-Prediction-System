@@ -37,7 +37,7 @@ class SchemaTests(unittest.TestCase):
         d=fixture();db=DBHandler();db.mapping=flatten_mapping(d.detect_schema())
         sql=db._projection()+" "+db._latest_join()
         self.assertIn(quote_identifier("StudentID"),sql)
-        self.assertIn("NULL AS parent_email",sql)
+        self.assertIn("NULL AS " + quote_identifier("parent_email"),sql)
         self.assertNotIn("SELECT *",sql)
         self.assertNotIn("FinancialAid",sql)
         self.assertNotIn("Address",sql)
