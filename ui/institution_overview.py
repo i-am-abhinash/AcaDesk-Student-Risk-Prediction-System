@@ -67,8 +67,9 @@ class InstitutionOverviewPanel(ctk.CTkFrame):
             user_type = self.controller.shared_data.get("user_type")
             assigned_dept = self.controller.shared_data.get("assigned_department")
             
-            if user_type == "HOD" and assigned_dept:
+            if user_type == "HOD" and assigned_dept and db.cache is None:
                 all_students = [s for s in all_students if str(s.get("branch", "")) == str(assigned_dept)]
+            # A session cache already resolved the department name or ID and filtered at source.
                 
             if not all_students:
                 self.after(0, self._render_error, "No student records found in the database.", COLORS.get("warning", "#FF9100"))

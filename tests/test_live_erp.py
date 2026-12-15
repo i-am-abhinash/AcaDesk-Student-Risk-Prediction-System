@@ -99,10 +99,36 @@ class LiveERPTests(unittest.TestCase):
     def test_live_session_cache_and_role_scope(self):
         from logic.academic_cache import AcademicCache,CACHE_KEY
         from unittest.mock import patch
+        cursor=self.admin.cursor()
+        cursor.execute("USE "+self.schema)
+        cursor.execute("INSERT INTO Departments VALUES (6,'ECE')")
+        cursor.execute("INSERT INTO Students VALUES (12,'REG-12','Other Department',6,20,'DO NOT IMPORT')")
+        cursor.execute("INSERT INTO AcademicRecords VALUES (120,12,2,9,90,0)")
+        self.admin.commit()
+        def remove_other():
+            cursor=self.admin.cursor()
+            try:
+                cursor.execute("DELETE FROM AcademicRecords WHERE StudentID=12")
+                cursor.execute("DELETE FROM Students WHERE StudentID=12")
+                cursor.execute("DELETE FROM Departments WHERE DeptID=6")
+                self.admin.commit()
+            finally:
+                cursor.close()
+        self.addCleanup(remove_other)
+        cursor.close()
+        source=DBHandler(dict(self.config,database=self.schema))
+        try:
+            branches,students,records=source.read_academic_snapshot("Faculty","CSE")
+            self.assertEqual(set(branches),{"5"})
+            self.assertTrue(all(row["branch"]=="5" for row in students))
+            self.assertNotIn("REG-12",{row["student_id"] for row in records})
+        finally:
+            source.close()
         cache=AcademicCache(dict(self.config,database=self.schema),"Faculty","CSE")
         self.addCleanup(cache.close)
         cache.refresh()
         self.assertEqual(cache.get_branch_map(),{"5":"CSE"})
+        self.assertIsNone(cache.get_student("REG-12"))
         self.assertEqual(cache.get_student("REG-10")["avg_attendance"],72)
         self.assertEqual(len(cache.get_student_history("REG-10")),2)
         with patch.object(DBHandler,"connect",side_effect=AssertionError("Remote connection used by local read")):
