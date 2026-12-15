@@ -164,6 +164,9 @@ class Sidebar(ctk.CTkFrame):
         self.btn_eval = self.add_btn("🧠", "Model Evaluation", lambda: self.dash.show_view("ModelEval"))
         self.btn_notes = self.add_btn("📝", "Notes Archive", lambda: self.dash.show_view("NotesArchive"))
         self.btn_pass = self.add_btn("🔒", "Change Password", self.dash.open_change_pass)
+        self.btn_sync = self.add_btn("↻", "Refresh ERP data", self.dash.refresh_academic_data)
+        self.lbl_sync = ctk.CTkLabel(self,text="",wraplength=190,text_color=COLORS["text_gray"],font=("Arial",10))
+        self.lbl_sync.pack(pady=5)
         
         # Logout Button
         logout_btn = ctk.CTkButton(
@@ -171,7 +174,7 @@ class Sidebar(ctk.CTkFrame):
             text="LOGOUT", 
             fg_color="#330000", 
             text_color=COLORS["danger"], 
-            command=lambda: self.controller.show_frame("WelcomeScreen")
+            command=self.controller.logout
         )
         logout_btn.pack(side="bottom", fill="x", padx=20, pady=20)
 
@@ -201,9 +204,16 @@ class Sidebar(ctk.CTkFrame):
         btn_frame.pack(fill="x", padx=10, pady=2)
         return btn_frame
 
+    def update_sync_status(self, message=None):
+        from logic.academic_cache import CACHE_KEY
+        session=(self.controller.shared_data.get("erp_config") or {}).get(CACHE_KEY)
+        stamp=session.updated_at.strftime("%d %b %H:%M:%S") if session and session.updated_at else "Not loaded"
+        self.lbl_sync.configure(text=message or f"Local SQLite · {stamp}")
+
     def refresh(self):
         username = self.controller.shared_data.get('username', 'User')
         self.lbl_user.configure(text=f"User: {username}")
+        self.update_sync_status()
         
         user_type = self.controller.shared_data.get("user_type")
         
@@ -591,9 +601,11 @@ class AnalyticsPanel(ctk.CTkFrame):
         if user_type in ["Faculty", "HOD"]:
             assigned = self.controller.shared_data.get("assigned_branch") or self.controller.shared_data.get("assigned_department")
             if assigned:
-                self.current_branch = assigned
-                self.show_year_selection()
-                return
+                scoped = self.db.get_branch_map()
+                if len(scoped)==1:
+                    self.current_branch = next(iter(scoped))
+                    self.show_year_selection()
+                    return
                 
         self.show_branch_selection()
 
@@ -1886,6 +1898,39 @@ class DashboardScreen(ctk.CTkFrame):
             self.is_view_animating = False
             if hasattr(new_panel, 'refresh'):
                 new_panel.refresh()
+
+    def refresh_academic_data(self):
+        import queue
+        import threading
+        from logic.academic_cache import CACHE_KEY
+        session=(self.controller.shared_data.get("erp_config") or {}).get(CACHE_KEY)
+        if not session or getattr(self,"_sync_running",False):
+            return
+        self._sync_running=True
+        self.sidebar.update_sync_status("Refreshing ERP… using previous snapshot")
+        results=queue.Queue()
+        def worker():
+            try:
+                session.refresh()
+                results.put(None)
+            except Exception as exc:
+                results.put(str(exc))
+        def poll():
+            try: error=results.get_nowait()
+            except queue.Empty:
+                self.after(100,poll)
+                return
+            self._sync_running=False
+            if session.closed: return
+            if error:
+                self.sidebar.update_sync_status("Refresh failed · previous data retained")
+                ModernMessagebox("ERP refresh failed",error,"warning")
+                return
+            self.sidebar.update_sync_status()
+            panel=self.panels.get(self.current_view_name)
+            if panel and hasattr(panel,"refresh"): panel.refresh()
+        threading.Thread(target=worker,daemon=True).start()
+        self.after(100,poll)
 
     def open_change_pass(self):
         top = ctk.CTkToplevel(self)

@@ -78,8 +78,8 @@ class RiskAnalysisApp(ctk.CTk):
         tk.Tk.report_callback_exception(self, exc, val, tb)
 
     def on_closing(self):
-        import os
-        os._exit(0)
+        self.end_academic_session()
+        self.destroy()
 
     def __init__(self):
         super().__init__()
@@ -141,6 +141,57 @@ class RiskAnalysisApp(ctk.CTk):
 
         self.show_frame("WelcomeScreen")
         self.after(100, lambda: self.state("zoomed"))
+
+    def end_academic_session(self):
+        from logic.academic_cache import CACHE_KEY
+        config = self.shared_data.get("erp_config") or {}
+        session = config.get(CACHE_KEY)
+        if session:
+            session.close()
+        self.shared_data["erp_config"] = None
+        self.shared_data["username"] = None
+        self.shared_data["user_type"] = None
+        self.shared_data["assigned_branch"] = None
+        self.shared_data["assigned_department"] = None
+        self.shared_data["college_name"] = "Setup Required"
+        self.shared_data["erp_setup_needed"] = False
+
+    def logout(self):
+        self.end_academic_session()
+        self.show_frame("WelcomeScreen")
+
+    def load_academic_session(self, config, on_success, on_failure):
+        """Preload the complete scoped snapshot off the Tk main thread."""
+        import queue
+        import threading
+        from logic.academic_cache import AcademicCache, CACHE_KEY
+        role = self.shared_data.get("user_type")
+        assignment = self.shared_data.get("assigned_branch") or self.shared_data.get("assigned_department")
+        session = AcademicCache(config,role,assignment)
+        results = queue.Queue()
+        def worker():
+            try:
+                session.refresh()
+                results.put((True,None))
+            except Exception as exc:
+                session.close()
+                results.put((False,str(exc)))
+        def poll():
+            try:
+                ok,error = results.get_nowait()
+            except queue.Empty:
+                self.after(80,poll)
+                return
+            if ok:
+                prior = (self.shared_data.get("erp_config") or {}).get(CACHE_KEY)
+                if prior: prior.close()
+                self.shared_data["erp_config"] = dict(config,**{CACHE_KEY:session})
+                self.shared_data["erp_setup_needed"] = False
+                on_success()
+            else:
+                on_failure(error)
+        threading.Thread(target=worker,daemon=True).start()
+        self.after(80,poll)
 
     def show_frame(self, page_name, **kwargs):
         if self.is_animating or self.current_page == page_name:
@@ -321,25 +372,25 @@ class WelcomeScreen(ctk.CTkFrame):
                 
                 erp_config = data.get('erp_config')
                 if erp_config:
-                    self.controller.shared_data["erp_config"] = erp_config
-                    self.controller.shared_data["erp_setup_needed"] = False
-                    
-                    # Validate ERP Connection
-                    from logic.db_handler import DBHandler
-                    db = DBHandler(erp_config)
-                    if not db.connected:
-                        ModernMessagebox("Connection Failed", "Database server unreachable. Please configure your ERP connection.", "error")
-                        self.controller.shared_data["erp_setup_needed"] = True
-                        self.controller.show_frame("ERPWizard")
-                        return
-                    success, msg = db.validate_tables()
-                    if not success:
-                        ModernMessagebox("Schema Validation Failed", f"Tables not mapped correctly:\n{msg}\n\nPlease run the Auto-Detect Wizard.", "error")
-                        self.controller.shared_data["erp_setup_needed"] = True
-                        self.controller.show_frame("ERPWizard")
-                        return
-                    
-                    self.controller.show_frame("DashboardScreen")
+                    self.btn_login.configure(text="Loading academic data...")
+                    def loaded():
+                        self.btn_login.configure(state="normal",text="ACCESS DASHBOARD")
+                        self.entry_pass.delete(0,'end')
+                        dashboard = self.controller.frames["DashboardScreen"]
+                        # Recreate views so previous-account data and workers cannot populate them.
+                        dashboard.destroy()
+                        self.controller.frames["DashboardScreen"] = DashboardScreen(parent=self.controller.container,controller=self.controller)
+                        self.controller.show_frame("DashboardScreen")
+                    def failed(message):
+                        self.btn_login.configure(state="normal",text="ACCESS DASHBOARD")
+                        ModernMessagebox("Academic data unavailable",message,"error")
+                        if user["role"]=="Admin":
+                            self.controller.shared_data["erp_setup_needed"]=True
+                            self.controller.show_frame("ERPWizard")
+                        else:
+                            self.controller.end_academic_session()
+                    self.controller.load_academic_session(erp_config,loaded,failed)
+                    return
                 else:
                     if user['role'] == "Faculty" or user['role'] == "HOD":
                         ModernMessagebox("System Locked", "System setup has not yet been completed by the Administrator.", "error")
@@ -354,7 +405,8 @@ class WelcomeScreen(ctk.CTkFrame):
         except Exception as e:
             ModernMessagebox("Error", str(e), "error")
         finally:
-            self.btn_login.configure(state="normal", text="ACCESS DASHBOARD")
+            if self.btn_login.cget("text") != "Loading academic data...":
+                self.btn_login.configure(state="normal", text="ACCESS DASHBOARD")
 
 if __name__ == "__main__":
     app = RiskAnalysisApp()

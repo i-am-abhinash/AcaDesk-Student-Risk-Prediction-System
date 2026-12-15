@@ -287,13 +287,15 @@ class ERPWizard(ctk.CTkFrame):
             config_data["database"] = db
             config_data["port"] = port
             
-            self.controller.shared_data.update({
-                "erp_config": config_data, 
-                "erp_setup_needed": False
-            })
-            
-            ModernMessagebox("Success", "ERP Schema Detected & Saved Successfully!", "success")
-            self.controller.show_frame("DashboardScreen")
+            self.btn_action.configure(state="disabled",text="Loading academic data...")
+            def loaded():
+                self.btn_action.configure(state="normal",text="VALIDATE & SAVE CONFIG")
+                ModernMessagebox("Success","ERP schema saved and local academic data loaded.","success")
+                self.controller.show_frame("DashboardScreen")
+            def failed(message):
+                self.btn_action.configure(state="normal",text="VALIDATE & SAVE CONFIG")
+                ModernMessagebox("Academic data unavailable",message,"error")
+            self.controller.load_academic_session(config_data,loaded,failed)
         else:
             self.btn_action.configure(state="normal", text="VALIDATE & SAVE CONFIG")
             ModernMessagebox("Save Failed", "Could not save configuration to CentralAuth.", "error")

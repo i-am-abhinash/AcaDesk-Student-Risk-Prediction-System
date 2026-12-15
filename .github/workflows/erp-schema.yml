@@ -6,6 +6,9 @@ on:
     paths:
       - 'logic/schema*'
       - 'logic/db_handler.py'
+      - 'logic/academic_cache.py'
+      - 'main.py'
+      - 'ui/dashboard.py'
       - 'logic/central_auth.py'
       - 'ui/erp_wizard.py'
       - 'tests/**'

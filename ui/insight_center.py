@@ -459,12 +459,10 @@ class InsightCenter(ctk.CTkFrame):
         if not erp_conf: return
         
         db = DBHandler(erp_conf)
-        students = db.get_all_students()
-        target = None
-        for s in students:
-            if str(s.get("registration_no", "")) == reg or str(s.get("display_reg_no", "")) == reg:
-                target = s
-                break
+        try:
+            target = db.get_student(reg)
+        finally:
+            db.close()
         
         if target:
             self.current_student_data = target

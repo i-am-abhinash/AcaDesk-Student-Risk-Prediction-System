@@ -4,10 +4,17 @@ import os
 class DBHandler:
     def __init__(self, config_dict=None):
         self.config = config_dict or {}
+        from logic.academic_cache import CACHE_KEY
+        self.cache = self.config.get(CACHE_KEY)
+        self.last_error = ""
         self.connected = False
         self.conn = None
         self.cursor = None
 
+        if self.cache is not None:
+            self.connected = self.cache.ready and not self.cache.closed
+            self.map = {}
+            return
         if not self.config: return
 
         # Explicit saved mappings are authoritative. No guessed optional columns.
@@ -52,6 +59,10 @@ class DBHandler:
             self.connected = False
 
     def close(self):
+        if self.cache is not None:
+            # Closing a view handler must not close the shared session snapshot.
+            self.connected = False
+            return
         if self.cursor:
             try: self.cursor.close()
             except: pass
@@ -87,6 +98,8 @@ class DBHandler:
         }
 
     def validate_tables(self):
+        if self.cache is not None:
+            return (True, "Local academic snapshot") if self.cache.ready and not self.cache.closed else (False, "Local academic snapshot unavailable")
         if not self.connected or not self.conn:
             return False, "Not connected to database."
         if not getattr(self, "detector", None) or self.detector.error:
@@ -174,6 +187,8 @@ class DBHandler:
         return rows
 
     def get_branch_map(self):
+        if self.cache is not None:
+            return self.cache.get_branch_map()
         try:
             self._require_mapping()
             sql = f"SELECT {self._column('b','col_branch_pk')} AS bid, {self._column('b','col_branch_name')} AS bname FROM {self._table('tbl_branch')} b"
@@ -187,6 +202,8 @@ class DBHandler:
         return list(self.get_branch_map())
 
     def get_students(self, branch_id, year):
+        if self.cache is not None:
+            return self.cache.get_students(branch_id, year)
         try:
             self._require_mapping()
             text = str(year).strip().lower()
@@ -205,6 +222,8 @@ class DBHandler:
             return []
 
     def get_all_students(self):
+        if self.cache is not None:
+            return self.cache.get_all_students()
         try:
             self._require_mapping()
             return self._format_students(self._read(f"SELECT {self._projection()} {self._latest_join()}"))
@@ -214,6 +233,8 @@ class DBHandler:
             return []
 
     def get_training_data(self):
+        if self.cache is not None:
+            return self.cache.get_training_data()
         try:
             self._require_mapping()
             sql = f"SELECT {self._projection(training=True)} FROM {self._table('tbl_academic')} a JOIN {self._table('tbl_student')} s ON {self._column('a','col_student_join')} = {self._column('s','col_student_pk')}"
@@ -225,6 +246,8 @@ class DBHandler:
             return []
 
     def get_student_history(self, student_id):
+        if self.cache is not None:
+            return self.cache.get_student_history(student_id)
         try:
             self._require_mapping()
             if not self.mapping.get("col_semester"):
@@ -239,7 +262,59 @@ class DBHandler:
             print(f"Fetch history error: {exc}")
             return []
 
+    def get_student(self, student_id):
+        if self.cache is not None:
+            return self.cache.get_student(student_id)
+        return next((r for r in self.get_all_students() if str(r["id"])==str(student_id)),None)
+
+    def read_academic_snapshot(self, role, assignment=None):
+        """Three bulk reads in a consistent remote transaction; never used by views."""
+        from logic.academic_cache import allowed_branches
+        from logic.schema_detector import quote_identifier as q
+        self._require_mapping()
+        if self.cache is not None:
+            raise RuntimeError("Cannot reload from a local handler.")
+        self.conn.rollback()
+        self.conn.start_transaction(consistent_snapshot=True,isolation_level="REPEATABLE READ",readonly=True)
+        try:
+            branch_sql=f"SELECT {self._column('b','col_branch_pk')} AS bid, {self._column('b','col_branch_name')} AS bname FROM {self._table('tbl_branch')} b"
+            branches={str(r["bid"]):str(r["bname"]).upper() for r in self._read(branch_sql)}
+            scope=allowed_branches(branches,role,assignment)
+            where=""
+            params=()
+            if role!="Admin":
+                where=f" WHERE {self._column('s','col_branch_join')} = %s"
+                params=(next(iter(scope)),)
+            students=self._format_students(self._read(f"SELECT {self._projection()} {self._latest_join()}{where}",params))
+            semester=self._field_expression("a","col_semester")
+            sql=(f"SELECT {self._column('s','col_id')} AS student_id, {semester} AS semester, {self._projection(training=True)} "
+                 f"FROM {self._table('tbl_academic')} a JOIN {self._table('tbl_student')} s "
+                 f"ON {self._column('a','col_student_join')} = {self._column('s','col_student_pk')}{where}")
+            records=self._read(sql,params)
+            for row in records:
+                for k in row:
+                    if k not in ("student_id","semester") and row[k] is not None:
+                        row[k]=float(row[k])
+            return scope,students,records
+        finally:
+            self.conn.rollback()
+
+    def _remote_operation(self, method, *args):
+        # Preserve the existing intervention workflow; academic data stays local.
+        if self.cache.closed:
+            raise RuntimeError("Academic session has ended.")
+        remote=DBHandler(self.cache.config)
+        try:
+            return getattr(remote,method)(*args)
+        finally:
+            remote.close()
+
     def get_interventions(self, student_id):
+        if self.cache is not None:
+            if not self.cache.get_student(student_id): return []
+            rows=self._remote_operation('get_interventions',student_id)
+            self._visible_interventions={row['id'] for row in rows}
+            return rows
         if not self.conn: return []
         try:
             sql = "SELECT id, recommendation_text, priority, status, reason, date_created FROM interventions WHERE student_id = %s ORDER BY priority ASC, date_created DESC"
@@ -250,6 +325,9 @@ class DBHandler:
             return []
 
     def save_intervention(self, student_id, text, priority, status, reason):
+        if self.cache is not None:
+            if not self.cache.get_student(student_id): return False
+            return self._remote_operation('save_intervention',student_id,text,priority,status,reason)
         if not self.conn: return False
         try:
             sql = "INSERT INTO interventions (student_id, recommendation_text, priority, status, reason) VALUES (%s, %s, %s, %s, %s)"
@@ -261,6 +339,10 @@ class DBHandler:
             return None
 
     def update_intervention_status(self, intervention_id, status):
+        if self.cache is not None:
+            # Only intervention IDs previously displayed by this handler may be updated.
+            if intervention_id not in getattr(self,'_visible_interventions',set()): return False
+            return self._remote_operation('update_intervention_status',intervention_id,status)
         if not self.conn: return False
         try:
             sql = "UPDATE interventions SET status = %s WHERE id = %s"
