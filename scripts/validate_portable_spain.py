@@ -18,31 +18,50 @@ RECORD="https://zenodo.org/api/records/17239943"
 COLS=["dni_hash","tit_hash","caca","cred_mat_sem_a","cred_sup_sem_a","cred_mat_sem_b","cred_sup_sem_b","cred_ptes_acta"]
 
 def spain(local=None):
+    import gzip
+    import re
+    def read_csv(raw):
+        return pd.read_csv(io.BytesIO(raw),sep=None,engine="python",usecols=lambda col:col.strip().lower() in COLS).rename(columns=lambda col:col.strip().lower())
+    def read_file(name,raw):
+        if zipfile.is_zipfile(io.BytesIO(raw)):
+            with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                return [frame for member in z.namelist() if not member.endswith("/") and re.search(r"\.csv(?:\.gz)?$",member,re.I)
+                        for frame in read_file(member,z.read(member))]
+        if name.lower().endswith(".gz"):
+            return read_file(name[:-3],gzip.decompress(raw))
+        if name.lower().endswith(".csv"):
+            try:
+                frame=read_csv(raw)
+                if set(COLS)<=set(frame.columns):
+                    return [frame[COLS]]
+            except (ValueError,UnicodeError,pd.errors.ParserError):
+                pass
+        return []
+    frames=[]
     if local:
-        raw=Path(local).read_bytes()
+        path=Path(local)
+        frames=read_file(path.name,path.read_bytes())
     else:
         record=json.loads(download(RECORD,2_000_000))
-        metadata=record["metadata"]
-        license=metadata.get("license",{})
+        license=record["metadata"].get("license",{})
         if isinstance(license,dict):license=license.get("id","")
         if str(license).lower() not in {"cc-by-4.0","cc-by"}:
             raise ValueError("Dataset reuse license not confirmed")
-        files=[f for f in record["files"] if f["key"].lower().endswith(".zip")]
-        if len(files)!=1:raise ValueError("Expected one source archive")
-        raw=download(files[0]["links"]["self"],200_000_000)
-    frames=[]
-    with zipfile.ZipFile(io.BytesIO(raw)) as z:
-        for name in z.namelist():
-            if name.rsplit("/",1)[-1].lower() not in {"dataset_2018.csv","dataset_2021.csv","dataset_2022.csv"}:continue
-            with z.open(name) as stream:
-                df=pd.read_csv(stream,sep=None,engine="python",usecols=COLS)
-            frames.append(df)
-    if len(frames)!=3:raise ValueError("Missing source academic years")
+        files=record.get("files",[])
+        print("Source files:",[(f["key"],f.get("size")) for f in files],flush=True)
+        for f in files:
+            name=f["key"]
+            if not re.search(r"\.(csv|zip|gz)$",name,re.I):continue
+            url=f["links"].get("self") or f["links"].get("download")
+            if not url:continue
+            print("Reading",name,flush=True)
+            frames.extend(read_file(name,download(url,250_000_000)))
+    if not frames:raise ValueError("No compatible public semester credit records found")
     df=pd.concat(frames,ignore_index=True).dropna(subset=COLS)
     for c in COLS[2:]:df[c]=pd.to_numeric(df[c],errors="coerce")
     df=df.dropna(subset=COLS)
-    # The annual credit totals are repeated per enrolled course; use unique
-    # student-degree-year records, reject conflicting values and dual programs.
+    print("Academic years available:",sorted(df.caca.unique().tolist()),flush=True)
+    # Student-degree-year credit totals repeat per enrolled course.
     df=df.drop_duplicates()
     ambiguous=df.groupby(["dni_hash","caca"]).size()
     good=ambiguous[ambiguous.eq(1)].index
@@ -66,40 +85,80 @@ def assess(y,p,threshold,baseline):
         "roc_auc":float(roc_auc_score(y,p)),"confusion_matrix":confusion_matrix(y,pred,labels=[0,1]).tolist(),
         "passed":bool(balanced>=.55 and recall>=.60 and f1>base_f1)}
 
+def candidates():
+    from sklearn.ensemble import RandomForestClassifier
+    from sklearn.linear_model import LogisticRegression
+    from xgboost import XGBClassifier
+    return {
+        "logistic_baseline":lambda:LogisticRegression(C=1,max_iter=1000,random_state=42),
+        "random_forest_shallow":lambda:RandomForestClassifier(n_estimators=300,max_depth=3,min_samples_leaf=30,max_features=1.0,random_state=42,n_jobs=2),
+        "random_forest_regularized":lambda:RandomForestClassifier(n_estimators=400,max_depth=5,min_samples_leaf=50,max_features=1.0,random_state=42,n_jobs=2),
+        "xgboost_shallow":lambda:XGBClassifier(n_estimators=150,max_depth=2,learning_rate=.04,min_child_weight=15,reg_lambda=5,subsample=.85,colsample_bytree=1,monotone_constraints=(-1,),random_state=42,n_jobs=2,eval_metric="logloss"),
+        "xgboost_regularized":lambda:XGBClassifier(n_estimators=220,max_depth=3,learning_rate=.03,min_child_weight=20,reg_lambda=10,subsample=.9,colsample_bytree=1,monotone_constraints=(-1,),random_state=42,n_jobs=2,eval_metric="logloss")
+    }
+
+def fit(factory,data):
+    counts=data.groupby(["institution","y"]).y.transform("size")
+    weight=(1/counts).to_numpy()
+    weight/=weight.mean()
+    return factory().fit(data[["x"]],data.y,sample_weight=weight)
+
 def validate(dev,external):
-    # Only development institutions inform the threshold.
-    # The previous v1 transfer test is now development evidence, not a fresh test.
-    held=[]
-    for site in sorted(dev.institution.unique()):
-        train=dev[dev.institution.ne(site)];test=dev[dev.institution.eq(site)]
-        model=train_model(train)
-        held.append((site,test.y,model.predict_proba(test[["x"]])[:,1],int(train.y.mode().iloc[0])))
-    options=[]
-    for threshold in np.arange(.20,.71,.025):
-        folds=[dict(assess(y,p,threshold,base),held_out=site) for site,y,p,base in held]
-        options.append((float(threshold),folds))
-    threshold,folds=max(options,key=lambda item:(all(x["passed"] for x in item[1]),
-        min(x["balanced_accuracy"] for x in item[1]),min(x["incomplete_recall"] for x in item[1])))
-    model=train_model(dev)
+    """Select model and threshold on the two development institutions only."""
+    if dev.duplicated(["institution","student"]).any() or external.duplicated(["institution","student"]).any():
+        raise ValueError("Duplicate student")
+    if not dev.x.between(0,1).all() or not external.x.between(0,1).all():
+        raise ValueError("Invalid normalized completion rate")
+    if set(dev.institution)&set(external.institution):
+        raise ValueError("External institution leaked into development")
     if min(external.y.value_counts().reindex([0,1],fill_value=0))<20:
-        raise ValueError("Insufficient independent external outcomes")
+        raise ValueError("Insufficient external independent outcomes")
+    comparison=[]
+    factories=candidates()
+    for name,factory in factories.items():
+        held=[]
+        for site in sorted(dev.institution.unique()):
+            train=dev[dev.institution.ne(site)]
+            test=dev[dev.institution.eq(site)]
+            model=fit(factory,train)
+            held.append((site,test.y,model.predict_proba(test[["x"]])[:,1],int(train.y.mode().iloc[0])))
+        options=[]
+        for threshold in np.arange(.20,.71,.025):
+            folds=[dict(assess(y,p,float(threshold),base),held_out=site) for site,y,p,base in held]
+            options.append((float(threshold),folds))
+        threshold,folds=max(options,key=lambda item:(all(x["passed"] for x in item[1]),
+            min(x["balanced_accuracy"] for x in item[1]),min(x["incomplete_recall"] for x in item[1])))
+        comparison.append({"model":name,"threshold":threshold,"development_folds":folds,
+                           "all_development_passed":all(f["passed"] for f in folds),
+                           "worst_site_balanced_accuracy":min(f["balanced_accuracy"] for f in folds),
+                           "worst_site_recall":min(f["incomplete_recall"] for f in folds)})
+    selected=max(comparison,key=lambda item:(item["all_development_passed"],item["worst_site_balanced_accuracy"],item["worst_site_recall"]))
+    # Fit the selected model once on development data, then open Spain outcomes.
+    model=fit(factories[selected["model"]],dev)
+    threshold=selected["threshold"]
     report=assess(external.y,model.predict_proba(external[["x"]])[:,1],threshold,int(dev.y.mode().iloc[0]))
-    return {"format":2,"target":TARGET,"feature":FEATURE,"model":"balanced_logistic","threshold":threshold,
-        "intercept":float(model.intercept_[0]),"coefficient":float(model.coef_[0][0]),
-        "development_students":len(dev),"development_folds":folds,
-        "external_test":dict(report,held_out="Spain_UPV"),"passed":bool(report["passed"] and all(x["passed"] for x in folds)),
+    # Export an exact lookup table only at the distinct representable ratios
+    # is insufficient for arbitrary credits. Instead serialize tree thresholds
+    # and leaf outputs, or keep native model format; no production auto-release.
+    return {"format":3,"target":TARGET,"feature":FEATURE,"model":selected["model"],"threshold":threshold,
+        "development_students":len(dev),"comparison":comparison,
+        "external_test":dict(report,held_out="Spain_UPV"),"passed":bool(report["passed"] and selected["all_development_passed"]),
         "sources":["UCI 697, DOI 10.24432/C5MC89","OULAD, DOI 10.1038/sdata.2017.171","UPV dataset DOI 10.5281/zenodo.17239943"],
-        "limitations":["Development folds used for threshold selection; not independent tests.",
-        "Spain is untouched during threshold selection and training.","Credits and course counts normalized as completion fractions.",
-        "Only observed next enrollments, different horizons and program levels; no stage-specific guarantee.",
-        "No India-specific test and no local college training. Model score uncalibrated. Candidate not automatically released."]}
+        "limitations":["Development folds used for model and threshold selection; not independent tests.",
+        "Spain is untouched during model/threshold selection and fitting.","Credits and course counts normalized as completion fractions.",
+        "Only observed subsequent enrollment; varying horizons; no stage-specific or India-specific guarantee.",
+        "Only one comparable input across sites, not the full AcaDesk feature set. Class-balanced estimates are uncalibrated.",
+        "Research candidate only; production artifact not automatically installed."]},model
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--spain-zip");p.add_argument("--output",default="portable_external_candidate.json");args=p.parse_args()
     dev=pd.concat([portugal(download(UCI,10_000_000)),uk(download(OU,100_000_000))],ignore_index=True)
     ext=spain(args.spain_zip)
-    result=validate(dev,ext)
+    result,model=validate(dev,ext)
     Path(args.output).write_text(json.dumps(result,indent=2,allow_nan=False),encoding="utf-8")
-    print("EXTERNAL_RESULT "+json.dumps(result,sort_keys=True,allow_nan=False))
+    print("EXTERNAL_RESULT "+json.dumps(result,sort_keys=True,allow_nan=False),flush=True)
+    if result["passed"]:
+        import joblib
+        joblib.dump(model,Path(args.output).with_suffix(".pkl"),compress=3)
 
 if __name__=="__main__":main()
