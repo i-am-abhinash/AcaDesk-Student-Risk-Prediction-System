@@ -1,0 +1,7 @@
+# Local academic cache
+
+AcaDesk preloads an authorized snapshot at login or after ERP setup. It uses one local SQLite database in memory per authenticated desktop session, not the older acadesk_central.db. This avoids persistent student/contact data on the filesystem. The ERP remains authoritative. SQLite contains only approved fields, indexed by student, department/year and semester.
+
+The initial load and manual Refresh ERP data action run on a worker. Refresh uses a separate remote connection and a read-only repeatable-read transaction; three bulk queries retrieve branches, latest student data and academic history/training features. Faculty/HOD data is restricted by assigned department in the remote student and academic queries and checked again locally. All academic UI readers use the same snapshot. Failed refreshes retain previous data and show stale status. No automatic periodic refresh or cross-restart cache is implemented. Logout closes SQLite and invalidates its readers. Central authentication, faculty notes, email and intervention operations still use their existing remote services. ERP intervention methods are not migrated to SQLite.
+
+Tests: python -m unittest discover -s tests -v; GitHub Actions starts a disposable MySQL service for integration coverage. The test verifies remote preload plus local reads without new connections. This is not an end-to-end desktop UI benchmark. The cache stores data, not ML predictions; model computation and rendering remain separate bottlenecks.

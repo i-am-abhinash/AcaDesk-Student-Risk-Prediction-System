@@ -208,6 +208,8 @@ class Sidebar(ctk.CTkFrame):
         from logic.academic_cache import CACHE_KEY
         session=(self.controller.shared_data.get("erp_config") or {}).get(CACHE_KEY)
         stamp=session.updated_at.strftime("%d %b %H:%M:%S") if session and session.updated_at else "Not loaded"
+        if not message and session and session.last_error:
+            message=f"Stale · last sync {stamp}"
         self.lbl_sync.configure(text=message or f"Local SQLite · {stamp}")
 
     def refresh(self):

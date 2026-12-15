@@ -32,7 +32,11 @@ def allowed_branches(branches, role, assignment):
     return matches
 
 def encode(value):
-    return json.dumps(value,allow_nan=False,separators=(",",":"))
+    from decimal import Decimal
+    def scalar(item):
+        if isinstance(item,Decimal): return float(item)
+        raise TypeError(f"Unsupported cache value: {type(item).__name__}")
+    return json.dumps(value,allow_nan=False,separators=(",",":"),default=scalar)
 
 class AcademicCache:
     def __init__(self, config, role, assignment=None):
@@ -89,7 +93,7 @@ class AcademicCache:
                 raise ValueError("Missing or duplicate public student identifier.")
             sid = str(row["id"]); ids.add(sid)
             payload = {key:row.get(key) for key in STUDENT_FIELDS}
-            payload.update(registration_no=row["id"],display_reg_no=row["id"],syear=str(row["year"]),
+            payload.update(id=sid,year=str(row["year"]),branch=str(row["branch"]),registration_no=sid,display_reg_no=sid,syear=str(row["year"]),
                            display_name=row.get("name"),branch_name=scoped[str(row["branch"])],current_year=str(row["year"]))
             student_rows.append((sid,str(row["branch"]),year_key(row["year"]),encode(payload)))
         for i,row in enumerate(records):
@@ -127,6 +131,9 @@ class AcademicCache:
 
     def get_students(self,branch,year):
         return [json.loads(row[0]) for row in self._read("SELECT payload FROM students WHERE branch=? AND year=? ORDER BY id",(str(branch),year_key(year)))]
+
+    def get_department_students(self,branch):
+        return [json.loads(row[0]) for row in self._read("SELECT payload FROM students WHERE branch=? ORDER BY id",(str(branch),))]
 
     def get_student(self,student_id):
         rows = self._read("SELECT payload FROM students WHERE id=?",(str(student_id),))

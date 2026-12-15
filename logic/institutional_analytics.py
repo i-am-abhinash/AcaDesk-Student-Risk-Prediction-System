@@ -13,7 +13,7 @@ class InstitutionalAnalytics:
         overall_risk_counts = {"High": 0, "Medium": 0, "Low": 0}
         
         # Get all students at once
-        all_students = db.get_all_students()
+        all_students = db.get_department_students(target_branch_id) if target_branch_id else db.get_all_students()
         
         # Filter if target_branch_id is specified
         if target_branch_id:

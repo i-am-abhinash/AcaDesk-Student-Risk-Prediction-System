@@ -144,6 +144,10 @@ class RiskAnalysisApp(ctk.CTk):
 
     def end_academic_session(self):
         from logic.academic_cache import CACHE_KEY
+        pending = getattr(self,"_pending_academic_session",None)
+        if pending:
+            pending.close()
+            self._pending_academic_session = None
         config = self.shared_data.get("erp_config") or {}
         session = config.get(CACHE_KEY)
         if session:
@@ -168,6 +172,9 @@ class RiskAnalysisApp(ctk.CTk):
         role = self.shared_data.get("user_type")
         assignment = self.shared_data.get("assigned_branch") or self.shared_data.get("assigned_department")
         session = AcademicCache(config,role,assignment)
+        prior_pending = getattr(self,"_pending_academic_session",None)
+        if prior_pending: prior_pending.close()
+        self._pending_academic_session = session
         results = queue.Queue()
         def worker():
             try:
@@ -177,16 +184,23 @@ class RiskAnalysisApp(ctk.CTk):
                 session.close()
                 results.put((False,str(exc)))
         def poll():
+            if self._pending_academic_session is not session: return
             try:
                 ok,error = results.get_nowait()
             except queue.Empty:
                 self.after(80,poll)
                 return
+            self._pending_academic_session = None
             if ok:
                 prior = (self.shared_data.get("erp_config") or {}).get(CACHE_KEY)
                 if prior: prior.close()
-                self.shared_data["erp_config"] = dict(config,**{CACHE_KEY:session})
+                self.shared_data["erp_config"] = {CACHE_KEY:session}
                 self.shared_data["erp_setup_needed"] = False
+                if self.current_page != "DashboardScreen":
+                    dashboard = self.frames["DashboardScreen"]
+                    dashboard.destroy()
+                    self.frames["DashboardScreen"] = DashboardScreen(parent=self.container,controller=self)
+                    self.frames["ERPWizard"].dash = self.frames["DashboardScreen"]
                 on_success()
             else:
                 on_failure(error)
@@ -376,10 +390,6 @@ class WelcomeScreen(ctk.CTkFrame):
                     def loaded():
                         self.btn_login.configure(state="normal",text="ACCESS DASHBOARD")
                         self.entry_pass.delete(0,'end')
-                        dashboard = self.controller.frames["DashboardScreen"]
-                        # Recreate views so previous-account data and workers cannot populate them.
-                        dashboard.destroy()
-                        self.controller.frames["DashboardScreen"] = DashboardScreen(parent=self.controller.container,controller=self.controller)
                         self.controller.show_frame("DashboardScreen")
                     def failed(message):
                         self.btn_login.configure(state="normal",text="ACCESS DASHBOARD")

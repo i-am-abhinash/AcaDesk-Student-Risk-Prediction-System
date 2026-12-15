@@ -95,3 +95,18 @@ class LiveERPTests(unittest.TestCase):
         self.assertEqual(len(training),3,self.db.last_error)
         self.assertEqual(sorted(r["avg_attendance"] for r in training if r["avg_attendance"] is not None),[72,92])
         self.assertTrue(all("name" not in row and "parent_email" not in row for row in training))
+
+    def test_live_session_cache_and_role_scope(self):
+        from logic.academic_cache import AcademicCache,CACHE_KEY
+        from unittest.mock import patch
+        cache=AcademicCache(dict(self.config,database=self.schema),"Faculty","CSE")
+        self.addCleanup(cache.close)
+        cache.refresh()
+        self.assertEqual(cache.get_branch_map(),{"5":"CSE"})
+        self.assertEqual(cache.get_student("REG-10")["avg_attendance"],72)
+        self.assertEqual(len(cache.get_student_history("REG-10")),2)
+        with patch.object(DBHandler,"connect",side_effect=AssertionError("Remote connection used by local read")):
+            local=DBHandler({CACHE_KEY:cache})
+            self.assertEqual(len(local.get_students("5","2nd Year")),2)
+            self.assertEqual(len(local.get_training_data()),3)
+            self.assertEqual(local.get_student("REG-10")["assignment_marks"],65)

@@ -262,6 +262,11 @@ class DBHandler:
             print(f"Fetch history error: {exc}")
             return []
 
+    def get_department_students(self, branch):
+        if self.cache is not None:
+            return self.cache.get_department_students(branch)
+        return [r for r in self.get_all_students() if str(r["branch"]) == str(branch)]
+
     def get_student(self, student_id):
         if self.cache is not None:
             return self.cache.get_student(student_id)
@@ -303,7 +308,10 @@ class DBHandler:
         # Preserve the existing intervention workflow; academic data stays local.
         if self.cache.closed:
             raise RuntimeError("Academic session has ended.")
-        remote=DBHandler(self.cache.config)
+        with self.cache._lock:
+            if self.cache.closed: raise RuntimeError("Academic session has ended.")
+            config=dict(self.cache.config)
+        remote=DBHandler(config)
         try:
             return getattr(remote,method)(*args)
         finally:
